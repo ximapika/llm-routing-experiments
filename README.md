@@ -9,6 +9,20 @@
 
 仓库提供模拟器、按调度种子汇总的实验结果和绘图脚本。原始请求、用户与会话标识、前缀哈希和计时表均不随仓库分发。示例可以在没有 GPU 和模型权重的机器上运行。
 
+## 仓库结构
+
+| 目录 | 内容 |
+|---|---|
+| [simulator/](simulator/README.md) | 离散事件回放、KV 缓存、[Frontier 计时](simulator/frontier/README.md)和 prefill 内核 |
+| [simulator/policies/service/](simulator/policies/service/) | 8 种服务路由的 Python 与 C++ 实现 |
+| [simulator/policies/engine/](simulator/policies/engine/) | 引擎选址、排队、准入和工作窃取 |
+| [w1/](w1/README.md) 与 [w2/](w2/README.md) | 各自的日志解析、实验配置、运行入口和绘图命令 |
+| [metrics/](metrics/) | 跨种子聚合、指标矩阵、可比策略筛选和帕累托散点图 |
+| [tools/](tools/) | 合成示例、本地日志发现和运行工具 |
+| [results/](results/) | 已核对的实验指标、表格和图片 |
+
+[使用本地 trace](#使用本地-trace) · [运行合成示例](#快速验证) · [只重画图表](#从公开结果重画散点图)
+
 ## 实验结果
 
 以下结果来自两组真实流量的模拟回放。两组共用 Qwen3-235B-A22B、H200、TP8 的单引擎计时模型，每个策略组合取 10 个配对种子的均值。策略名按「服务路由 × 引擎调度」排列。散点越靠左下越好，橙色菱形表示帕累托最优组合。左图展示全部可比策略，右图放大低延迟区域。
@@ -17,17 +31,17 @@
 
 **Cache × Cache 的首 token 延迟最低。** 相比 Weighted × Fixed，P90 TTFT 从 3.076 秒降至 1.128 秒，P90 TPOT 从 187.32 降至 127.23 ms/token。KV 复用率从 46.45% 升至 79.68%，但联合 SLO 达标率从 6.68% 降至 3.96%。
 
-![W1 的 56 个可比策略，横轴为 P90 TTFT，纵轴为 P90 TPOT](published/w1/w1-ttft-tpot-p90.png)
+![W1 的 56 个可比策略，横轴为 P90 TTFT，纵轴为 P90 TPOT](results/w1/w1-ttft-tpot-p90.png)
 
-[结果解读](w1/README.md#实验结果) · [完整矩阵](published/w1/report.md) · [汇总 CSV](published/w1/summary.csv) · [图中坐标](published/w1/latency_p90.csv) · [矢量 PDF](published/w1/w1-ttft-tpot-p90.pdf)
+[结果解读](w1/README.md#实验结果) · [完整矩阵](results/w1/report.md) · [汇总 CSV](results/w1/summary.csv) · [图中坐标](results/w1/latency_p90.csv) · [矢量 PDF](results/w1/w1-ttft-tpot-p90.pdf)
 
 ### W2 · 长短输入混合
 
 **Cache × Dynamic 的整体和长请求 P90 TTFT 最低，分别为 8.836 秒和 11.414 秒。** 若更关注短请求，Length × Dynamic 将短请求 P90 从 3.472 秒降至 0.286 秒，代价是长请求 P90 增至 12.340 秒。W2 仅计时至 prefill 完成。
 
-![W2 的 36 个可比策略，横轴为短请求 P90 TTFT，纵轴为长请求 P90 TTFT](published/w2/w2-short-long-ttft-p90.png)
+![W2 的 36 个可比策略，横轴为短请求 P90 TTFT，纵轴为长请求 P90 TTFT](results/w2/w2-short-long-ttft-p90.png)
 
-[输入长度分布与结果解读](w2/README.md#实验结果) · [完整矩阵](published/w2/report.md) · [汇总 CSV](published/w2/summary.csv) · [分长度 CSV](published/w2/by_length.csv) · [图中坐标](published/w2/latency_p90.csv) · [矢量 PDF](published/w2/w2-short-long-ttft-p90.pdf)
+[输入长度分布与结果解读](w2/README.md#实验结果) · [完整矩阵](results/w2/report.md) · [汇总 CSV](results/w2/summary.csv) · [分长度 CSV](results/w2/by_length.csv) · [图中坐标](results/w2/latency_p90.csv) · [矢量 PDF](results/w2/w2-short-long-ttft-p90.pdf)
 
 ## 从公开结果重画散点图
 
@@ -35,8 +49,8 @@
 
 ```bash
 for w in w1 w2; do
-  python -m common.report --results "published/$w/metrics.json" --output "artifacts/replot/$w"
-  python -m "$w.plot" --results "published/$w/metrics.json" --output "artifacts/replot/$w"
+  python -m metrics.report --results "results/$w/metrics.json" --output "artifacts/replot/$w"
+  python -m "$w.plot" --results "results/$w/metrics.json" --output "artifacts/replot/$w"
 done
 ```
 
@@ -52,7 +66,7 @@ cd llm-routing-experiments
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-python -m common.demo --run --workers 2
+python -m tools.demo --run --workers 2
 ```
 
 最后一条命令在 `artifacts/demo/` 下生成两份合成输入和一套示意计时表，依次执行两组完整策略矩阵、W2 输入分析和绘图。示例降低了回放时长，W2 使用全部合成请求。它适合验证环境和文件格式，耗时数值没有实测意义。
@@ -66,20 +80,26 @@ python -m common.demo --run --workers 2
 
 散点图中部分策略坐标重合，具体数值可查阅各自的 `latency_p90.csv`。
 
-## 使用自己的请求
+## 使用本地 trace
 
-1. 按 [W1 输入规范](w1/README.md#输入) 或 [W2 输入规范](w2/README.md#数据与抽样) 将请求整理成 JSONL 或 gzip 压缩的 JSONL。保留真实的到达间隔和前缀关系。W1 需要输出长度，W2 只需要输入。建议使用本地匿名标识，并将文件放在被 Git 忽略的 `data/` 目录。
-2. 按下列命令生成正式计时表。只做 W2 长度和历史前缀分析时，可以跳过这一步。
-3. 在各实验 README 的分步命令中换用本地文件、起始毫秒时间、计时目录和新的输出目录。正式设置默认取连续两个 10 分钟窗口，每窗独立冷启动，预热 2 分钟。W2 默认按窗口和预热阶段分层抽取 5% 的请求。
-4. `results.json` 记录配置、计时表版本和各调度种子的指标。已有该文件时，可直接执行 `python -m common.report` 和对应的 `python -m w1.plot` 或 `python -m w2.plot`，无需重新读取请求。
+将每个实验的一份日志或指向该文件的符号链接放在对应的 `w1/trace/` 或 `w2/trace/` 下。每个目录只放一个输入文件，支持按行存放的 JSON 及 gzip 压缩格式。也可以用 `--trace` 直接指定仓库外的文件。原始格式和标准化格式见 [W1 输入规范](w1/README.md#输入) 和 [W2 输入规范](w2/README.md#数据与抽样)。
+
+在仓库根目录执行以下命令。第一次拟合需要初始化 Frontier 并安装 CPU 拟合依赖。已有三张正式计时表时，把它们放到 `artifacts/timing/` 即可跳过这两步。
 
 ```bash
+python -m pip install -r requirements.txt
 git submodule update --init third_party/Frontier
-python -m pip install -r frontier/requirements.txt
-python -m frontier.export
+python -m pip install -r simulator/frontier/requirements.txt
+
+python -m w1
+python -m w2
 ```
 
-[生成器](frontier/README.md) 在 CPU 上拟合基于 Vidur 的 [Frontier](https://github.com/NetX-lab/Frontier)，把公开的 H200 算子测量转换成 Qwen3-235B-A22B、BF16、TP8 的预测表，写入 `artifacts/timing/`。每步最多 8,192 个 token，长输入分块执行。公开 attention 测量上限为 4,096 token，更长的上下文与历史 KV 依赖外推。每个引擎将 1 TiB DRAM 视为 HBM 的直接扩展，忽略跨层传输开销。模型输出用于比较策略，绝对延迟还需要真机校验。
+两个入口可独立运行。首次运行时如果默认目录没有计时表，会在 CPU 上生成，后续两组共用。默认从首条日志所在的窗口开始，取连续两个 10 分钟窗口，每窗冷启动并预热 2 分钟。可用 `--start-ms` 指定起点，或用 `--timing-dir` 指定已有计时表目录。W2 会先分析输入长度及前缀复用，再用同一份 5% 样本执行模拟。
+
+结果写入 `artifacts/w1/` 或 `artifacts/w2/`，包括 `results.json`、`report.md`、CSV 和散点图。重复运行会更新同名文件，比较不同设置时请用 `--output` 分开保存。Git 忽略两个 trace 目录中的输入以及本地 `artifacts/`。公开的 `results/` 只存放经过筛选的汇总文件。
+
+[生成器](simulator/frontier/README.md) 在 CPU 上拟合基于 Vidur 的 [Frontier](https://github.com/NetX-lab/Frontier)，把公开的 H200 算子测量转换成 Qwen3-235B-A22B、BF16、TP8 的预测表，写入 `artifacts/timing/`。每步最多 8,192 个 token，长输入分块执行。公开 attention 测量上限为 4,096 token，更长的上下文与历史 KV 依赖外推。每个引擎将 1 TiB DRAM 视为 HBM 的直接扩展，忽略跨层传输开销。模型输出用于比较策略，绝对延迟还需要真机校验。
 
 ## 如何读结果
 
@@ -87,9 +107,9 @@ python -m frontier.export
 - `report.md` 按延迟、吞吐、效率分组，★ 标示最优，粗体标示前三名（含并列），† 标示未参与排名。GPU 利用率和 MFU 是模型估计，标星只代表数值最高。
 - W2 的 TTFT 截止到 prefill 结束，未模拟 KV 交接和 decode。W1 的 TTFT、TPOT 与 W2 的代理指标应分开解读。
 
-## 代码与测试
+## 测试
 
-`common/` 提供计时表插值、KV 页管理、路由、队列和报告工具。`w1/` 和 `w2/` 分别提供输入解析、回放、测试和绘图。W2 使用独立的 C++17 prefill 内核，`w2/analyze.py` 可以单独分析请求。运行以下命令检查输入边界、缓存、策略和计分逻辑。
+以下命令用合成请求校验调度、缓存和计分，并根据 `results/` 中的汇总指标核对矩阵与图中坐标。测试无需私有数据或 Frontier 子模块。
 
 ```bash
 python -m unittest discover -v

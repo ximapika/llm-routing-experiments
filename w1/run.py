@@ -13,15 +13,18 @@ import shutil
 from pathlib import Path
 from statistics import mean
 
-from common import engine_ext, matrix_pool
-from common.constants import CHUNK, PAGE
-from common.frontier_cache import CacheReplay
-from common.frontier_time import DEFAULT_TIMING_DIR, FrontierTime, timing_metadata
-from common.matrix_efficiency import Meter, DENSE_TFLOPS
-from common.matrix_tps import TPSReplay
-from common.matrix import ROUTES, ENGINES, SEEDS, CONFIG, REFERENCE, CONTROL
-from .workload import load_windows
+from simulator import page_pool
+from simulator.policies.engine import TPS
+from simulator.constants import CHUNK, PAGE
+from simulator.frontier_cache import CacheReplay
+from simulator.frontier.time import DEFAULT_TIMING_DIR, FrontierTime, timing_metadata
+from simulator.efficiency import Meter, DENSE_TFLOPS
+from simulator.policies.engine.tps import TPSReplay
+from simulator.matrix import ROUTES, ENGINES, SEEDS, CONFIG, REFERENCE, CONTROL
+from tools.experiment import check_timing, report_results
+from .workload import DEFAULT_MODEL, load_windows, resolve_trace
 
+TRACE_DIR = Path(__file__).resolve().parent / "trace"
 WINDOW = 600_000
 WARM = 120_000
 LATENCY = {"ttft": (50, 90, 95, 99), "tpot": (95, 99), "e2e": (95,)}
@@ -44,14 +47,14 @@ def _metrics(samples, counts, seconds, quantiles):
 
 
 def run_window(rows, meta, traffic, batching, seed, native, *, timing_dir=None, warmup_ms=WARM):
-    cls = TPSReplay if batching == engine_ext.TPS else CacheReplay
+    cls = TPSReplay if batching == TPS else CacheReplay
     sim = cls(CONFIG, traffic, batching, seed, model=FrontierTime(timing_dir))
     meter = Meter(sim.model)
     sim.model.observe_launch = meter
     engines = [e for s in sim.services for e in s.engines]
     if native:
         for engine in engines:
-            engine.cache = matrix_pool.MatrixPool(CONFIG.cache_tokens)
+            engine.cache = page_pool.MatrixPool(CONFIG.cache_tokens)
     duration = meta["end_ms"] - meta["start_ms"]
     jobs = sim.run(rows, meta["start_ms"], meta["end_ms"], warmup_ms)
     # Latency follows arrivals through drain. Throughput counts completions inside
@@ -100,7 +103,7 @@ def _init(data, warmup_ms, timing_dir, native):
     global _data, _warmup, _timing_dir, _native
     _data, _warmup, _timing_dir, _native = data, warmup_ms, timing_dir, native
     if native:
-        matrix_pool.build()
+        page_pool.build()
 
 
 def _worker(task):
@@ -111,7 +114,7 @@ def _worker(task):
         args = (rows, meta, traffic, batching, seed)
         try:
             result, values = run_window(*args, _native, timing_dir=_timing_dir, warmup_ms=_warmup)
-        except matrix_pool.PoolOverflow:
+        except page_pool.PoolOverflow:
             result, values = run_window(*args, False, timing_dir=_timing_dir, warmup_ms=_warmup)
         scored_ms += meta["end_ms"] - meta["start_ms"] - _warmup
         windows.append(result)
@@ -149,20 +152,36 @@ def sweep(data, warmup_ms, workers, timing_dir, output, native=True):
     tmp.replace(output / "results.json")
 
 
-def main():
+def main(*, full=False):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--trace", type=Path, required=True, help="JSONL or gzipped JSONL")
-    parser.add_argument("--start-ms", type=int, required=True, help="First window start, inclusive")
+    parser.add_argument("--trace", type=Path,
+                        help="Local JSONL file, optionally gzipped, or directory (default: w1/trace)")
+    parser.add_argument("--index", type=Path, help="Optional request index for large access logs")
+    parser.add_argument("--model", default=DEFAULT_MODEL, help="Model filter for access logs")
+    parser.add_argument("--start-ms", type=int, help="First window start in ms, inclusive")
     parser.add_argument("--window-ms", type=int, default=WINDOW, help="Duration of each of two windows")
     parser.add_argument("--warmup-ms", type=int, default=WARM, help="Unscored prefix of each window")
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=Path, default=Path("artifacts/w1"))
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--timing-dir", type=Path, default=DEFAULT_TIMING_DIR)
     parser.add_argument("--python-pool", action="store_true", help="Disable the optional C++17 page cache")
     args = parser.parse_args()
-    data = load_windows(args.trace, args.start_ms, args.window_ms, args.warmup_ms)
+    try:
+        if args.trace is None:
+            args.trace = TRACE_DIR
+            local_index = TRACE_DIR / "index" / "requests.jsonl.gz"
+            if args.index is None and local_index.is_file():
+                args.index = local_index
+        trace, start = resolve_trace(args.trace, args.start_ms, args.window_ms, model=args.model)
+        check_timing(args.timing_dir, auto_fit=full)
+        data = load_windows(trace, start, args.window_ms, args.warmup_ms,
+                            model=args.model, index_path=args.index)
+    except (ValueError, FileNotFoundError) as exc:
+        parser.error(str(exc))
     sweep(data, args.warmup_ms, args.workers, args.timing_dir, args.output, not args.python_pool)
     print(f"Wrote {len(ROUTES)*len(ENGINES)} combinations × {len(SEEDS)} seeds to {args.output / 'results.json'}")
+    if full:
+        report_results("W1", args.output)
 
 
 if __name__ == "__main__":

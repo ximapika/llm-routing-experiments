@@ -7,7 +7,7 @@ import unittest
 
 import numpy as np
 
-from common.demo import write_timing
+from tools.demo import write_timing
 from . import run
 from .analyze import compare, density, reusable_tokens, summarize
 from .workload import LIMIT, Spec, load, prepare, sample_indices

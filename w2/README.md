@@ -6,11 +6,11 @@ W2 用于观察长输入对短请求排队和 TTFT 的影响。模拟从请求�
 
 本次选取输入长度呈双峰的在线文本请求。按窗口和预热阶段分层抽取约 5% 的流量，共 6,977 条，计分 5,528 条。其中 1,658 条短输入（≤ 2,048 token），2,280 条长输入（≥ 32,768 token），其余 1,590 条为中等输入。下图每个请求权重相同，两个主峰约为 780 和 73,400 token。
 
-<img src="../published/w2/input_length_density.png" alt="抽样后计分请求的输入长度分布，在 780 和 73400 token 附近有两个峰" width="520">
+<img src="../results/w2/input_length_density.png" alt="抽样后计分请求的输入长度分布，在 780 和 73400 token 附近有两个峰" width="520">
 
-[长度分箱 CSV](../published/w2/length_distribution.csv) · [密度图 PNG](../published/w2/input_length_density.png) · [密度图 PDF](../published/w2/input_length_density.pdf)
+[长度分箱 CSV](../results/w2/length_distribution.csv) · [密度图 PNG](../results/w2/input_length_density.png) · [密度图 PDF](../results/w2/input_length_density.pdf)
 
-抽样也改变了[缓存复用的机会](../published/w2/prefix_reuse.csv)。固定同一批计分请求，假设所有早到请求立即发布前缀，且全局缓存容量无限，保留完整历史时可复用 80.36% 的输入 token。只保留抽样历史后降至 27.09%。下表的实际模拟复用率还受路由、执行进度和引擎缓存容量影响。
+抽样也改变了[缓存复用的机会](../results/w2/prefix_reuse.csv)。固定同一批计分请求，假设所有早到请求立即发布前缀，且全局缓存容量无限，保留完整历史时可复用 80.36% 的输入 token。只保留抽样历史后降至 27.09%。下表的实际模拟复用率还受路由、执行进度和引擎缓存容量影响。
 
 | 路由 × 引擎 | 整体 P90（秒）↓ | 短 P90（秒）↓ | 长 P90（秒）↓ | KV 复用率 | 2 秒达标率 |
 |---|---:|---:|---:|---:|---:|
@@ -25,34 +25,50 @@ W2 用于观察长输入对短请求排队和 TTFT 的影响。模拟从请求�
 
 将 Cache × Dynamic 换成 Length × Dynamic 后，短请求 P90 降低 91.77%，长请求 P90 增加 0.925 秒，2 秒达标率提高 5.69 个百分点。10 个配对种子中这三项变化的方向一致。图中另三个帕累托最优组合都采用 Isolated，长请求 P90 均超过 280 秒。
 
-![W2 短请求与长请求的 P90 TTFT，越靠左下越好](../published/w2/w2-short-long-ttft-p90.png)
+![W2 短请求与长请求的 P90 TTFT，越靠左下越好](../results/w2/w2-short-long-ttft-p90.png)
 
-[80 组矩阵](../published/w2/report.md) · [汇总 CSV](../published/w2/summary.csv) · [分长度 CSV](../published/w2/by_length.csv) · [分种子指标](../published/w2/metrics.json) · [坐标](../published/w2/latency_p90.csv) · [PNG](../published/w2/w2-short-long-ttft-p90.png) · [PDF](../published/w2/w2-short-long-ttft-p90.pdf)
+[80 组矩阵](../results/w2/report.md) · [汇总 CSV](../results/w2/summary.csv) · [分长度 CSV](../results/w2/by_length.csv) · [分种子指标](../results/w2/metrics.json) · [坐标](../results/w2/latency_p90.csv) · [PNG](../results/w2/w2-short-long-ttft-p90.png) · [PDF](../results/w2/w2-short-long-ttft-p90.pdf)
 
-仅重画散点图可运行 `python -m w2.plot --results published/w2/metrics.json --output artifacts/replot/w2`。生成输入密度图需要请求长度，见下方 `w2.analyze` 示例。
+仅重画散点图可运行 `python -m w2.plot --results results/w2/metrics.json --output artifacts/replot/w2`。生成输入密度图需要请求长度，见下方 `w2.analyze` 示例。
 
-## 运行
+## 使用本地 trace
+
+按[根目录说明](../README.md#使用本地-trace)准备环境。将输入放入 `w2/trace/`，从仓库根目录运行 `python -m w2`。程序只读取一次日志，执行抽样、输入分析、策略回放、矩阵汇总和绘图。结果保存在 `artifacts/w2/`。也可以直接指定外部文件。
+
+```bash
+python -m w2 --trace /path/to/requests.jsonl --workers 4
+```
+
+默认以第一条请求的到达时间向下对齐到窗口边界。需要固定窗口时使用 `--start-ms`，单位为毫秒。只做分析可运行 `python -m w2.analyze`，无需 Frontier 或编译器。
+
+## 合成示例与分步命令
 
 在仓库根目录执行。回放使用 CPU，需安装 Python 依赖和支持 C++17 的 `c++` 编译器，可用环境变量 `CXX` 指定编译器。以下命令使用合成请求与合成耗时，仅用于验证流程。
 
 ```bash
 python -m pip install -r requirements.txt
-python -m common.demo
+python -m tools.demo
 python -m w2.analyze --trace artifacts/demo/w2.jsonl --start-ms 0 \
   --window-ms 30000 --warmup-ms 6000 --sample-denominator 1 --output artifacts/demo/w2
 python -m w2.run --trace artifacts/demo/w2.jsonl --start-ms 0 \
   --window-ms 30000 --warmup-ms 6000 --sample-denominator 1 \
   --timing-dir artifacts/demo/timing --output artifacts/demo/w2 --workers 2
-python -m common.report --results artifacts/demo/w2/results.json --output artifacts/demo/w2
+python -m metrics.report --results artifacts/demo/w2/results.json --output artifacts/demo/w2
 python -m w2.plot --results artifacts/demo/w2/results.json --output artifacts/demo/w2
 python -m unittest w2.test_w2
 ```
 
-使用自己的请求时，将 `--trace` 和 `--start-ms` 换为数据文件与起点。按 [Frontier 说明](../frontier/README.md) 生成计时表，回放时指定 `--timing-dir artifacts/timing`。分析无需计时表。两条命令使用相同的窗口和抽样参数，建议为每组设置指定独立的输出目录。
+使用自己的请求时，将 `--trace` 和 `--start-ms` 换为数据文件与起点。按 [Frontier 说明](../simulator/frontier/README.md) 生成计时表，回放时指定 `--timing-dir artifacts/timing`。分析无需计时表。两条命令使用相同的窗口和抽样参数，建议为每组设置指定独立的输出目录。
 
 ## 数据与抽样
 
-输入为 UTF-8 编码的 JSONL 或 `.jsonl.gz`，每行一条请求。
+输入为逐行 JSON，可用 gzip 压缩。支持以下两种格式。
+
+### 原始块哈希日志
+
+直接读取 `timestamp`（秒，支持小数）、`request_id`（字符串或整数）、`input_length` 和按序排列的 `input_block_hash_ids`。如有 `type` 字段，须为 `text`。每条记录应提供 `ceil(input_length / 256)` 个标识。加载时会剔除不足一个完整块的尾部标识。
+
+### 标准化输入
 
 | 字段 | 要求 |
 |---|---|
@@ -75,5 +91,5 @@ python -m unittest w2.test_w2
 
 - `w2.analyze` 生成 `workload.json`、`length_distribution.csv` 及 `input_length_density.pdf` / `.png`。长度分布对比抽样前后的计分请求，图中的纵轴为抽样后输入长度的 log₂ 概率密度。
 - `locality.json` 估计到达时可复用的输入 token 占比。假设全局共享无限容量缓存，严格早到的请求立即发布完整前缀。比较全量请求、抽中请求保留全量历史、抽中请求仅保留抽样历史三种情况。后两者之差反映抽样移除历史带来的变化，单位为百分点。实际复用率另由回放计算。
-- `w2.run` 写入 `results.json`，`common.report` 输出 `report.md`、`summary.csv` 和 `by_length.csv`。分析分组采用短输入 ≤ 2,048、长输入 ≥ 32,768，其余为中等。空组的指标记为 `null`。
+- `w2.run` 写入 `results.json`，`metrics.report` 输出 `report.md`、`summary.csv` 和 `by_length.csv`。分析分组采用短输入 ≤ 2,048、长输入 ≥ 32,768，其余为中等。空组的指标记为 `null`。
 - `w2.plot` 需要短、长两组均有计分请求，输出两组 P90 TTFT 的散点图及坐标。

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .workload import BLOCK, LIMIT, LONG, SHORT, Spec, add_arguments, load, source_info
+from .workload import BLOCK, LIMIT, LONG, SHORT, Spec, add_arguments, load, resolve_trace, source_info
 
 
 def reusable_tokens(data):
@@ -132,6 +132,11 @@ def write_distribution(output, eligible, sampled):
 
 def analyze(path, spec, output, workers=2):
     sample, full = load(path, spec, include_full=True)
+    analyze_windows(sample, full, spec, output, workers)
+
+
+def analyze_windows(sample, full, spec, output, workers=2):
+    """Analyze the same in-memory sample that the replay will consume."""
     with ThreadPoolExecutor(max_workers=workers) as pool:
         groups = list(pool.map(compare, full, sample, [spec]*len(full)))
 
@@ -159,7 +164,12 @@ def main():
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--timing-dir", type=Path, help="Accepted for CLI compatibility, never read")
     args = parser.parse_args()
-    analyze(args.trace, Spec.from_args(args), args.output, args.workers)
+    try:
+        args.trace, args.start_ms = resolve_trace(args.trace, args.start_ms, args.window_ms)
+        spec = Spec.from_args(args)
+    except ValueError as exc:
+        parser.error(str(exc))
+    analyze(args.trace, spec, args.output, args.workers)
     print(f"Wrote length distribution, density and prefix statistics to {args.output}")
 
 

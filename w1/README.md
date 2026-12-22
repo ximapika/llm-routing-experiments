@@ -17,28 +17,48 @@ W1 用带输出长度的请求评估两层调度，适合前缀重复较多的�
 
 联合 SLO 要求同一请求同时达到 TTFT 和 TPOT 门槛。模型预测单请求纯 decode 一步约 108 ms，已经超过 100 ms 门槛。P90 改善并不保证更多请求能同时达标。
 
-![W1 首 token 延迟与逐 token 延迟的帕累托前沿](../published/w1/w1-ttft-tpot-p90.png)
+![W1 首 token 延迟与逐 token 延迟的帕累托前沿](../results/w1/w1-ttft-tpot-p90.png)
 
-[88 组矩阵](../published/w1/report.md) · [汇总 CSV](../published/w1/summary.csv) · [分种子指标](../published/w1/metrics.json) · [坐标](../published/w1/latency_p90.csv) · [PNG](../published/w1/w1-ttft-tpot-p90.png) · [PDF](../published/w1/w1-ttft-tpot-p90.pdf)
+[88 组矩阵](../results/w1/report.md) · [汇总 CSV](../results/w1/summary.csv) · [分种子指标](../results/w1/metrics.json) · [坐标](../results/w1/latency_p90.csv) · [PNG](../results/w1/w1-ttft-tpot-p90.png) · [PDF](../results/w1/w1-ttft-tpot-p90.pdf)
 
-仅重画这张图可运行 `python -m w1.plot --results published/w1/metrics.json --output artifacts/replot/w1`。
+仅重画这张图可运行 `python -m w1.plot --results results/w1/metrics.json --output artifacts/replot/w1`。
 
-## 运行示例
+## 使用本地 trace
+
+按[根目录说明](../README.md#使用本地-trace)准备环境。把一份输入放在 `w1/trace/`，从仓库根目录执行 `python -m w1`。命令会执行两窗回放、生成矩阵和散点图，输出到 `artifacts/w1/`。也可以直接读取外部文件。
+
+```bash
+python -m w1 --trace /path/to/requests.json.gz --workers 4
+```
+
+默认按原始日志首条记录的 `__time__`（秒）或标准输入首条记录的 `arrival_ms` 向下对齐到窗口边界。请求的到达时刻仍取各自的就绪时间。日志时间无序或需要固定区间时，请传入 `--start-ms`。
+
+大型原始日志可用 `--index` 指定行索引以加速筛选。使用默认目录时会自动检测 `w1/trace/index/requests.jsonl.gz`。索引每行含 `source_line`（从 1 起）、`model`、`status`、`request_id`、`ready_ms`、`input_tokens` 和 `output_tokens`。程序核对选中行与原日志是否相符。没有索引时会流式扫描文件。
+
+## 合成示例与分步命令
 
 在仓库根目录安装 `requirements.txt` 后执行以下命令。示例请求和计时表均为合成数据，仅用于验证流程。
 
 ```bash
-python -m common.demo
+python -m tools.demo
 python -m w1.run --trace artifacts/demo/w1.jsonl --start-ms 0 \
   --window-ms 30000 --warmup-ms 6000 --workers 2 \
   --timing-dir artifacts/demo/timing --output artifacts/demo/w1
-python -m common.report --results artifacts/demo/w1/results.json --output artifacts/demo/w1
+python -m metrics.report --results artifacts/demo/w1/results.json --output artifacts/demo/w1
 python -m w1.plot --results artifacts/demo/w1/results.json --output artifacts/demo/w1
 ```
 
-正式实验先[生成 Frontier 计时表](../frontier/README.md)，将 `--timing-dir` 改为 `artifacts/timing`，换用自己的请求文件、起点和输出目录。默认连续取两个 600,000 ms 窗口，各自从空缓存开始，前 120,000 ms 预热。窗口左闭右开，每窗预热后都需要有请求。检测到 `c++` 时启用 C++17 页缓存，可加 `--python-pool` 使用纯 Python。单元测试用 `python -m unittest w1.test_replay`。
+正式实验先[生成 Frontier 计时表](../simulator/frontier/README.md)，将 `--timing-dir` 改为 `artifacts/timing`，换用自己的请求文件、起点和输出目录。默认连续取两个 600,000 ms 窗口，各自从空缓存开始，前 120,000 ms 预热。窗口左闭右开，每窗预热后都需要有请求。检测到 `c++` 时启用 C++17 页缓存，可加 `--python-pool` 使用纯 Python。单元测试用 `python -m unittest w1.test_replay`。
 
 ## 输入
+
+两种格式均为逐行 JSON，支持 gzip 压缩。
+
+### 原始访问日志
+
+程序自动识别带 `request_params` 的记录，通过 `--model` 选择模型，默认 `qwen3-coder-plus`。保留状态码为 `1000` 且输入和输出长度均为正的请求。就绪时间来自请求头，消息和工具定义来自请求负载，长度取响应的 `usage`。程序也识别嵌套的 JSON 字符串。无索引扫描时，损坏的访问日志记录会被跳过并汇报数量。
+
+### 标准化输入
 
 UTF-8 JSONL 或 `.jsonl.gz`，每行一条请求。按 `arrival_ms`、`request_id` 排序，同一条请求只出现一次。
 

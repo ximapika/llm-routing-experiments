@@ -7,9 +7,9 @@ import shutil
 from tempfile import TemporaryDirectory
 import unittest
 
-from common.demo import write_timing
-from common.frontier_cache import PagePool, PageRequest
-from common.frontier_time import timing_metadata
+from tools.demo import write_timing
+from simulator.frontier_cache import PagePool, PageRequest
+from simulator.frontier.time import timing_metadata
 from .run import run_window
 from .workload import PrefixIndex, load_windows, message_blocks
 

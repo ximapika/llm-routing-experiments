@@ -3,7 +3,14 @@
 /data/
 /trace/
 /traces/
-/results/
+/w[12]/trace/*
+!/w[12]/trace/.gitignore
+# Tracked snapshots stay under version control. Ignore any new local files.
+/results/**
+/w1/data/
+/w2/data/
+/w1/traces/
+/w2/traces/
 /outputs/
 *.json
 *.json.tmp

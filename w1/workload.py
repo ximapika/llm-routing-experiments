@@ -3,15 +3,15 @@ from __future__ import annotations
 
 from array import array
 from dataclasses import replace
-import gzip
 import hashlib
 import json
 import math
 from pathlib import Path
 
-from common.constants import PAGE
-from common.frontier_cache import PageRequest
-from common.traffic_ext import hash32
+from simulator.constants import PAGE
+from simulator.frontier_cache import PageRequest
+from simulator.policies.service.routing import hash32
+from .access import DEFAULT_MODEL, records as trace_records, resolve_trace
 
 BLOCK_BYTES = 1024
 
@@ -134,30 +134,29 @@ def _window(records, index, start, duration, warmup):
     return rows, meta
 
 
-def load_windows(path: Path, start_ms: int, window_ms: int, warmup_ms: int):
+def load_windows(path: Path, start_ms: int, window_ms: int, warmup_ms: int, *,
+                 model=DEFAULT_MODEL, index_path: Path | None = None):
     """Read unsorted JSONL once. Retain no raw messages or user IDs in replay objects."""
     if not 0 <= warmup_ms < window_ms:
         raise ValueError("expected 0 <= warmup-ms < window-ms")
     indexes = [PrefixIndex(), PrefixIndex()]
     records = [[], []]
     seen = set()
-    opener = gzip.open if path.suffix == ".gz" else open
-    with opener(path, "rt", encoding="utf-8") as source:
-        for number, line in enumerate(source, 1):
-            try:
-                data = json.loads(line)
-                arrival = data.get("arrival_ms") if isinstance(data, dict) else None
-                if type(arrival) not in (int, float) or not math.isfinite(arrival):
-                    raise ValueError("expected finite arrival_ms")
-                if not start_ms <= arrival < start_ms + 2 * window_ms:
-                    continue
-                i = int(arrival >= start_ms + window_ms)
-                row, blocks = _request(data, indexes[i])
-                if row.request_id in seen:
-                    raise ValueError("duplicate request_id")
-                seen.add(row.request_id)
-                records[i].append((row, blocks))
-            except (ValueError, OverflowError) as exc:
-                raise ValueError(f"invalid trace at line {number}: {exc}") from exc
+    stop = start_ms + 2 * window_ms
+    for number, data in trace_records(path, model, index_path, start_ms, stop):
+        try:
+            arrival = data.get("arrival_ms")
+            if type(arrival) not in (int, float) or not math.isfinite(arrival):
+                raise ValueError("expected finite arrival_ms")
+            if not start_ms <= arrival < stop:
+                continue
+            i = int(arrival >= start_ms + window_ms)
+            row, blocks = _request(data, indexes[i])
+            if row.request_id in seen:
+                raise ValueError("duplicate request_id")
+            seen.add(row.request_id)
+            records[i].append((row, blocks))
+        except (ValueError, OverflowError) as exc:
+            raise ValueError(f"invalid trace at line {number}: {exc}") from None
     return [_window(records[i], indexes[i], start_ms + i * window_ms, window_ms, warmup_ms)
             for i in (0, 1)]

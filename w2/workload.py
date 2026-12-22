@@ -12,7 +12,9 @@ from pathlib import Path
 
 import numpy as np
 
-BLOCK = 256
+from simulator.constants import PREFILL_BLOCK as BLOCK
+from tools.trace import trace_file
+
 LIMIT = 163_840
 SHORT, LONG = 2_048, 32_768
 WINDOW, WARM = 600_000, 120_000
@@ -43,13 +45,55 @@ class Spec:
 
 
 def add_arguments(parser: argparse.ArgumentParser):
-    parser.add_argument("--trace", type=Path, required=True, help="JSONL or gzipped JSONL")
-    parser.add_argument("--start-ms", type=int, required=True, help="First window start, inclusive")
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--trace", type=Path, default=Path(__file__).resolve().parent / "trace",
+                        help="Local JSONL file, optionally gzipped, or directory (default: w2/trace)")
+    parser.add_argument("--start-ms", type=int,
+                        help="Inclusive start in ms (default: first arrival rounded down to a window)")
+    parser.add_argument("--output", type=Path, default=Path("artifacts/w2"))
     parser.add_argument("--window-ms", type=int, default=WINDOW, help="Duration of each of two windows")
     parser.add_argument("--warmup-ms", type=int, default=WARM, help="Unscored prefix of each window")
     parser.add_argument("--sample-denominator", type=int, default=20, help="Retain 1/N in each phase")
     parser.add_argument("--sample-seed", type=int, default=0)
+
+
+def resolve_trace(path: Path, start_ms: int | None, window_ms: int) -> tuple[Path, int]:
+    """Select a single file and align the first window to the trace clock."""
+    path = trace_file(path)
+    if window_ms <= 0:
+        raise ValueError("window-ms must be positive")
+    if start_ms is None:
+        first = next(_records(path), None)
+        if first is None:
+            raise ValueError("Empty trace")
+        _, _, at, raw = first
+        if raw:
+            # Compare in seconds at the nearest boundary. Directly flooring
+            # 0.3 / 0.1, for example, would put the first row a window early.
+            boundary = round(at * 1000 / window_ms) * window_ms
+            start_ms = boundary if at >= boundary / 1000 else boundary - window_ms
+        else:
+            start_ms = int(at // window_ms) * window_ms
+    return path, start_ms
+
+
+def _records(path):
+    """Yield arrival times in their native units to retain sub-millisecond precision."""
+    opener = gzip.open if path.suffix.lower() == ".gz" else open
+    with opener(path, "rb") as stream:
+        for number, line in enumerate(stream, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    raise ValueError("Expected one JSON object per line")
+                raw = "arrival_ms" not in row
+                at = row.get("timestamp" if raw else "arrival_ms")
+                if type(at) not in (int, float) or not math.isfinite(at):
+                    raise ValueError("Expected finite arrival_ms or timestamp")
+            except (ValueError, OverflowError) as exc:
+                raise ValueError(f"Invalid trace at line {number}: {exc}") from None
+            yield number, row, at, raw
 
 
 @dataclass
@@ -101,39 +145,49 @@ def read_windows(path, spec):
     excluded = [[], []]
     seen = set()
     hash_type = None
-    opener = gzip.open if path.suffix == ".gz" else open
-    with opener(path, "rt", encoding="utf-8") as stream:
-        for number, line in enumerate(stream, 1):
-            if not line.strip():
+    # Compare boundaries in the input clock, then subtract the window origin
+    # before scaling seconds to milliseconds. Multiplying epoch times first
+    # can collapse distinct arrivals onto the same timestamp.
+    bounds = [spec.start_ms + w * spec.window_ms for w in range(3)]
+    seconds = [t / 1000 for t in bounds]
+    for number, row, at, raw in _records(path):
+        start, middle, end = seconds if raw else bounds
+        if not start <= at < end:
+            continue
+        w = int(at >= middle)
+        relative = at - (middle if w else start)
+        if raw:
+            relative *= 1000
+        try:
+            uid = row["request_id"]
+            if raw and type(uid) is int:
+                uid = str(uid)
+            if not isinstance(uid, str) or not uid.strip() or uid in seen:
+                raise ValueError("Expected a nonempty, unique request_id")
+            seen.add(uid)
+            if raw and row.get("type", "text") != "text":
+                raise ValueError("Expected text requests")
+            length = row["input_length" if raw else "input_tokens"]
+            chain = row["input_block_hash_ids" if raw else "block_hashes"]
+            if type(length) is not int or length <= 0:
+                raise ValueError("Input length must be a positive integer")
+            # Native traces include a final partial block. Only complete
+            # blocks can be reused, including when the input is < one block.
+            complete, tail = divmod(length, BLOCK)
+            expected = complete + int(raw and tail != 0)
+            if not isinstance(chain, list) or len(chain) != expected:
+                raise ValueError(f"Expected {expected} ordered block hashes")
+            if chain and hash_type is None:
+                hash_type = type(chain[0])
+            if chain and (hash_type not in (int, str) or
+                          any(type(h) is not hash_type or h == "" for h in chain)):
+                raise ValueError("Block hashes must be uniformly integers or nonempty strings")
+            if length > LIMIT:
+                excluded[w].append(length)
                 continue
-            try:
-                row = json.loads(line)
-                at = row["arrival_ms"]
-                if type(at) not in (int, float) or not math.isfinite(at):
-                    raise ValueError("arrival_ms must be a finite number")
-                if not spec.start_ms <= at < spec.start_ms + 2*spec.window_ms:
-                    continue
-                w = int(at >= spec.start_ms + spec.window_ms)
-                uid, length, chain = row["request_id"], row["input_tokens"], row["block_hashes"]
-                if not isinstance(uid, str) or not uid.strip() or uid in seen:
-                    raise ValueError("Expected a nonempty, unique request_id string")
-                seen.add(uid)
-                if type(length) is not int or length <= 0:
-                    raise ValueError("input_tokens must be a positive integer")
-                if not isinstance(chain, list) or len(chain) != length // BLOCK:
-                    raise ValueError("Expected exactly floor(input_tokens / 256) block hashes")
-                if chain and hash_type is None:
-                    hash_type = type(chain[0])
-                if chain and (hash_type not in (int, str) or
-                              any(type(h) is not hash_type or h == "" for h in chain)):
-                    raise ValueError("Block hashes must be uniformly integers or nonempty strings")
-                if length > LIMIT:
-                    excluded[w].append(length)
-                    continue
-                relative = at - spec.start_ms - w * spec.window_ms
-                rows[w].append((uid, relative, length, tuple(chain)))
-            except (ValueError, KeyError, TypeError, OverflowError) as exc:
-                raise ValueError(f"Invalid trace at line {number}: {exc}") from exc
+            rows[w].append((uid, relative, length, tuple(chain[:complete])))
+        except (ValueError, KeyError, TypeError, OverflowError) as exc:
+            raise ValueError(f"Invalid trace at line {number}: {exc}") from None
     for window in rows:
         window.sort(key=lambda r: r[1])
     return rows, excluded
