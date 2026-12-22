@@ -124,7 +124,7 @@ def write_distribution(output, eligible, sampled):
     before = np.histogram(eligible, bins=bounds)[0]
     after = np.histogram(sampled, bins=bounds)[0]
     with (output / "length_distribution.csv").open("w", newline="", encoding="utf-8") as stream:
-        writer = csv.writer(stream)
+        writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(["min_tokens", "max_tokens", "eligible", "eligible_pct", "sampled", "sampled_pct"])
         for lo, hi, a, b in zip(bounds, bounds[1:], before, after):
             writer.writerow([lo, hi-1, a, 100*a/len(eligible), b, 100*b/len(sampled)])

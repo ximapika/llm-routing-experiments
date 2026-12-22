@@ -124,7 +124,7 @@ def draw(sweep, output):
     xlab, ylab, xcol, ycol = LABELS[sweep.workload]
     stem = "w1-ttft-tpot-p90" if sweep.workload == "W1" else "w2-short-long-ttft-p90"
     with (output / "latency_p90.csv").open("w", encoding="utf-8", newline="") as stream:
-        writer = csv.writer(stream)
+        writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(["routing", "engine", xcol, ycol, "pareto", "in_detail"])
         for p, xy in points.items():
             writer.writerow([*p, *xy, p in front, p in detail])
@@ -145,7 +145,8 @@ def draw(sweep, output):
         annotate(axes[0], points, front, 4)
         annotate(axes[1], detail, front, 5)
         for ext in ("pdf", "png"):
-            fig.savefig(output / f"{stem}.{ext}", dpi=600, bbox_inches="tight", pad_inches=0.07)
+            fig.savefig(output / f"{stem}.{ext}", dpi=600, bbox_inches="tight", pad_inches=0.07,
+                        metadata={"CreationDate": None} if ext == "pdf" else None)
         plt.close(fig)
 
 

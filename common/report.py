@@ -144,7 +144,7 @@ def write_csv(path, sweep, groups):
     first = next(iter(groups.values()))
     fields = list(next(iter(first.values())))
     with path.open("w", newline="", encoding="utf-8") as out:
-        writer = csv.writer(out)
+        writer = csv.writer(out, lineterminator="\n")
         writer.writerow(["scope", "routing", "engine", "comparable", *fields])
         for scope, cells in groups.items():
             for pair, values in cells.items():

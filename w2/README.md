@@ -2,6 +2,35 @@
 
 W2 用于观察长输入对短请求排队和 TTFT 的影响。模拟从请求到达、两级选址、排队到 Prefill 完成，完成时刻计作首 token 时刻。输入不需要输出长度。Decode、跨池 KV 传输和 Decode 侧反压均未模拟。
 
+## 实验结果
+
+本次选取输入长度呈双峰的在线文本请求。按窗口和预热阶段分层抽取约 5% 的流量，共 6,977 条，计分 5,528 条。其中 1,658 条短输入（≤ 2,048 token），2,280 条长输入（≥ 32,768 token），其余 1,590 条为中等输入。下图每个请求权重相同，两个主峰约为 780 和 73,400 token。
+
+<img src="../published/w2/input_length_density.png" alt="抽样后计分请求的输入长度分布，在 780 和 73400 token 附近有两个峰" width="520">
+
+[长度分箱 CSV](../published/w2/length_distribution.csv) · [密度图 PNG](../published/w2/input_length_density.png) · [密度图 PDF](../published/w2/input_length_density.pdf)
+
+抽样也改变了[缓存复用的机会](../published/w2/prefix_reuse.csv)。固定同一批计分请求，假设所有早到请求立即发布前缀，且全局缓存容量无限，保留完整历史时可复用 80.36% 的输入 token。只保留抽样历史后降至 27.09%。下表的实际模拟复用率还受路由、执行进度和引擎缓存容量影响。
+
+| 路由 × 引擎 | 整体 P90（秒）↓ | 短 P90（秒）↓ | 长 P90（秒）↓ | KV 复用率 | 2 秒达标率 |
+|---|---:|---:|---:|---:|---:|
+| Weighted × Fixed | 24.050 | 21.307 | 26.987 | 6.66% | 21.16% |
+| Cache × Cache | 9.453 | 4.100 | 11.830 | 17.28% | 50.71% |
+| Cache × Dynamic | **★ 8.836** | 3.472 | **★ 11.414** | 15.70% | 51.86% |
+| Length × Cache | 9.983 | 0.472 | 13.204 | 16.83% | 57.05% |
+| Length × Dynamic | 9.542 | 0.286 | 12.340 | 15.67% | **★ 57.55%** |
+| Cache × Isolated | 237.251 | **★ 0.115** | 293.615 | 14.01% | 52.51% |
+
+三列 P90 均指 TTFT，整体包含中等输入。★ 标出 36 个可比组合中最低的延迟和最高的达标率。Cache × Dynamic 比 Cache × Cache 的排队 P90 少 0.611 秒，整体 P90 降低 6.52%。
+
+将 Cache × Dynamic 换成 Length × Dynamic 后，短请求 P90 降低 91.77%，长请求 P90 增加 0.925 秒，2 秒达标率提高 5.69 个百分点。10 个配对种子中这三项变化的方向一致。图中另三个帕累托最优组合都采用 Isolated，长请求 P90 均超过 280 秒。
+
+![W2 短请求与长请求的 P90 TTFT，越靠左下越好](../published/w2/w2-short-long-ttft-p90.png)
+
+[80 组矩阵](../published/w2/report.md) · [汇总 CSV](../published/w2/summary.csv) · [分长度 CSV](../published/w2/by_length.csv) · [分种子指标](../published/w2/metrics.json) · [坐标](../published/w2/latency_p90.csv) · [PNG](../published/w2/w2-short-long-ttft-p90.png) · [PDF](../published/w2/w2-short-long-ttft-p90.pdf)
+
+仅重画散点图可运行 `python -m w2.plot --results published/w2/metrics.json --output artifacts/replot/w2`。生成输入密度图需要请求长度，见下方 `w2.analyze` 示例。
+
 ## 运行
 
 在仓库根目录执行。回放使用 CPU，需安装 Python 依赖和支持 C++17 的 `c++` 编译器，可用环境变量 `CXX` 指定编译器。以下命令使用合成请求与合成耗时，仅用于验证流程。

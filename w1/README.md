@@ -2,6 +2,27 @@
 
 W1 用带输出长度的请求评估两层调度，适合前缀重复较多的多轮对话或工具调用。服务层先选服务，服务内再排队和分配引擎。每个引擎同时执行 prefill 和 decode，回放保留原始到达间隔。
 
+## 实验结果
+
+多轮编程助手请求中，相邻轮次经常重复工具定义和历史消息。本次回放沿用原始到达间隔，两个窗口共 6,057 条请求，预热后计分 4,833 条。按工具和消息估算前缀，未人工添加共同前缀。
+
+| 路由 × 引擎 | P90 TTFT（秒）↓ | P90 TPOT（ms/token）↓ | KV 复用率 | 输出 token/s | 联合 SLO 达标率 |
+|---|---:|---:|---:|---:|---:|
+| Weighted × Fixed | 3.076 | 187.32 | 46.45% | 853.75 | 6.68% |
+| Cache × Cache | **★ 1.128** | 127.23 | 79.68% | 869.85 | 3.96% |
+| Balanced × Cache | 1.186 | 127.07 | 79.98% | 872.18 | 4.01% |
+| User × Isolated | 456.213 | **★ 125.67** | 81.43% | 693.88 | 2.32% |
+
+表中列出基线和三个帕累托最优组合，★ 标出 56 个可比组合中的单项最低延迟。Cache × Cache 在 10 个种子下的两项 P90 均低于基线，均值分别降低 63.34% 和 32.08%。Balanced × Cache 的 TPOT 均值仅低 0.16 ms/token，10 个种子中有 5 次更快。
+
+联合 SLO 要求同一请求同时达到 TTFT 和 TPOT 门槛。模型预测单请求纯 decode 一步约 108 ms，已经超过 100 ms 门槛。P90 改善并不保证更多请求能同时达标。
+
+![W1 首 token 延迟与逐 token 延迟的帕累托前沿](../published/w1/w1-ttft-tpot-p90.png)
+
+[88 组矩阵](../published/w1/report.md) · [汇总 CSV](../published/w1/summary.csv) · [分种子指标](../published/w1/metrics.json) · [坐标](../published/w1/latency_p90.csv) · [PNG](../published/w1/w1-ttft-tpot-p90.png) · [PDF](../published/w1/w1-ttft-tpot-p90.pdf)
+
+仅重画这张图可运行 `python -m w1.plot --results published/w1/metrics.json --output artifacts/replot/w1`。
+
 ## 运行示例
 
 在仓库根目录安装 `requirements.txt` 后执行以下命令。示例请求和计时表均为合成数据，仅用于验证流程。

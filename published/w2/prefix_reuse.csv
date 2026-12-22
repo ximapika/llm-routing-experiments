@@ -1,0 +1,4 @@
+scored_requests,available_history,requests,input_tokens,reusable_tokens,potential_pct
+all,full,110574,4044373373,3257153792,80.53543754749668
+sampled,full,5528,199593246,160399616,80.36324836362449
+sampled,sampled,5528,199593246,54079232,27.094720429568042
