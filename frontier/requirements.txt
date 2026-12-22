@@ -1,0 +1,10 @@
+# CPU predictor dependencies for the pinned Frontier submodule.
+ddsketch==3.0.1
+fasteners==0.19
+numpy==2.2.6
+pandas==2.2.3
+plotly==5.24.1
+PyYAML==6.0.3
+scikit-learn==1.5.0
+scipy==1.15.3
+tqdm==4.67.3

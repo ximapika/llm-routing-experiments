@@ -1,0 +1,50 @@
+# W2 · 长短输入混合的 Prefill 回放
+
+W2 用于观察长输入对短请求排队和 TTFT 的影响。模拟从请求到达、两级选址、排队到 Prefill 完成，完成时刻计作首 token 时刻。输入不需要输出长度。Decode、跨池 KV 传输和 Decode 侧反压均未模拟。
+
+## 运行
+
+在仓库根目录执行。回放使用 CPU，需安装 Python 依赖和支持 C++17 的 `c++` 编译器，可用环境变量 `CXX` 指定编译器。以下命令使用合成请求与合成耗时，仅用于验证流程。
+
+```bash
+python -m pip install -r requirements.txt
+python -m common.demo
+python -m w2.analyze --trace artifacts/demo/w2.jsonl --start-ms 0 \
+  --window-ms 30000 --warmup-ms 6000 --sample-denominator 1 --output artifacts/demo/w2
+python -m w2.run --trace artifacts/demo/w2.jsonl --start-ms 0 \
+  --window-ms 30000 --warmup-ms 6000 --sample-denominator 1 \
+  --timing-dir artifacts/demo/timing --output artifacts/demo/w2 --workers 2
+python -m common.report --results artifacts/demo/w2/results.json --output artifacts/demo/w2
+python -m w2.plot --results artifacts/demo/w2/results.json --output artifacts/demo/w2
+python -m unittest w2.test_w2
+```
+
+使用自己的请求时，将 `--trace` 和 `--start-ms` 换为数据文件与起点。按 [Frontier 说明](../frontier/README.md) 生成计时表，回放时指定 `--timing-dir artifacts/timing`。分析无需计时表。两条命令使用相同的窗口和抽样参数，建议为每组设置指定独立的输出目录。
+
+## 数据与抽样
+
+输入为 UTF-8 编码的 JSONL 或 `.jsonl.gz`，每行一条请求。
+
+| 字段 | 要求 |
+|---|---|
+| `request_id` | 两窗内唯一的非空字符串，用于抽样和配对随机数 |
+| `arrival_ms` | 有限数值，单位毫秒，与 `--start-ms` 使用相同时间原点 |
+| `input_tokens` | 正整数，超过 163,840 的请求在抽样前剔除 |
+| `block_hashes` | 按输入顺序排列的完整块标识，恰好 `floor(input_tokens / 256)` 项，整份输入统一为整数或非空字符串。相同块使用稳定标识，只有从第一个块开始连续相同才可复用 |
+
+从起点取两个相邻的左闭右开窗口，单窗默认 600,000 ms，前 120,000 ms 预热。每窗独立冷启动，预热影响缓存和排队。请求按到达时间稳定排序。每窗的预热期、计分期分别按请求数除以 `--sample-denominator` 后四舍五入，选取 `SHA256("w2:{sample_seed}:{request_id}")` 最小的对应数量，保留原到达时间。分母默认 20，种子 `--sample-seed` 默认 0。小样本可设分母为 1 保留全部请求。每窗抽样后至少需要一条计分请求。
+
+## 模型与指标
+
+- 9 个等权服务，每个服务 2 台 TP8 引擎，共 144 张 H200。使用 Qwen3-235B-A22B 的计时表。每引擎独立缓存 4,468,288 token，含 1 TiB DRAM 等效扩容，忽略与 HBM 间的传输开销。
+- Length 路由中 S0 接收不超过 49,152 token 的输入，S1–S8 接收至少 12,288 token 的输入。重叠区按 24,576 的偏好分界、负载和缓存选址。Isolated 在每个服务内以 24,576 为界，长短各占一台引擎。
+- 策略选址读取到达时的缓存快照。执行开始时重新检查本地缓存，按完整的 256-token 块复用，至少重算一个 token。未命中部分按每步最多 8,192 token 分块，计时由本步长度和已有 KV 长度插值得到。完整前缀在 Prefill 完成后发布。
+- 矩阵包含 8 × 10 个组合，其中 36 个参与排名。无用户或会话标识时，User、HRW 回退到 Weighted，Sticky 使用随机桶。仅模拟 Prefill 时 TPS 等效 Dynamic，Multi 等效 Cache，PD 仅模拟选址。这些行或列保留供核对，均不参与排名。
+- 每种子合并两窗计分期到达的请求，以最近秩计算各分位数，等待所有请求完成。TTFT 包含排队和执行两段，达标线为 2 秒。KV 复用率为复用 token 总数除以输入 token 总数。吞吐按计分期内完成的请求和对应输入量统计，含预热期到达且在计分期完成的请求。GPU 利用率与 MFU 仅统计计分期内的执行部分。矩阵报告取 10 个配对种子的均值。
+
+## 输出
+
+- `w2.analyze` 生成 `workload.json`、`length_distribution.csv` 及 `input_length_density.pdf` / `.png`。长度分布对比抽样前后的计分请求，图中的纵轴为抽样后输入长度的 log₂ 概率密度。
+- `locality.json` 估计到达时可复用的输入 token 占比。假设全局共享无限容量缓存，严格早到的请求立即发布完整前缀。比较全量请求、抽中请求保留全量历史、抽中请求仅保留抽样历史三种情况。后两者之差反映抽样移除历史带来的变化，单位为百分点。实际复用率另由回放计算。
+- `w2.run` 写入 `results.json`，`common.report` 输出 `report.md`、`summary.csv` 和 `by_length.csv`。分析分组采用短输入 ≤ 2,048、长输入 ≥ 32,768，其余为中等。空组的指标记为 `null`。
+- `w2.plot` 需要短、长两组均有计分请求，输出两组 P90 TTFT 的散点图及坐标。
