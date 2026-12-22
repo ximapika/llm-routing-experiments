@@ -61,7 +61,7 @@ struct EngineSelector {
         return best;
     }
 
-    void cache_scores(const Engine *e, const Settings &cfg) {
+    void cache_scores(const Engine *e, const Queue *q, const Settings &cfg) {
         int n = cfg.engines;
         for (int i = 0; i < n; ++i) ids.push_back(i);
         auto filter = [&](auto value, int limit) {
@@ -71,24 +71,47 @@ struct EngineSelector {
                                      [&](int i) { return value(i) >= limit && value(i) != least; }),
                       ids.end());
         };
-        filter([&](int i) { return int(e[i].prefills.size()); }, cfg.max_prefills);
+        auto queued = [&](int i) { return cfg.revised ? int(q[i].size()) : 0; };
+        filter([&](int i) { return int(e[i].prefills.size()) + queued(i); }, cfg.max_prefills);
         filter([&](int i) { return e[i].prefill_tokens; }, cfg.prefill_tokens);
-        for (int i : ids) score[i] = engine_hit_weight * e[i].hit - e[i].running();
+        for (int i : ids)
+            score[i] = cfg.revised
+                ? cfg.engine_hit_weight * e[i].hit - cfg.load_weight * (e[i].running() + queued(i)) / 40.
+                : engine_hit_weight * e[i].hit - e[i].running();
     }
 
-    void length_scores(const Engine *e, const Queue *q, int tokens, int n) {
+    void length_scores(const Engine *e, const Queue *q, int tokens, const Settings &cfg) {
+        const int n = cfg.engines;
         if (int(centers.size()) != n) {
             centers.clear();
             for (int i = 0; i < n; ++i) centers.push_back(split * std::pow(4., double(i) / n));
             affinity.resize(n);
         }
+        int start = cfg.revised ? n : 0, end = cfg.revised ? 0 : n - 1;
+        for (int i = 0; i < n; ++i) {
+            if (!cfg.revised) {
+                affinity[i] = .5 - std::abs(tokens - centers[i]) / (2 * split);
+                continue;
+            }
+            const double scale = std::expm1(cfg.length_c * i / n);
+            const double lower = cfg.length_z + cfg.length_a * scale;
+            const double upper = cfg.length_d + cfg.length_b * scale;
+            affinity[i] = .5 - std::abs(tokens - (lower + upper) / 2) / (upper - lower);
+            if (affinity[i] > -1e-5) {
+                start = std::min(start, i);
+                end = i;
+            }
+            if (i == n - 1 && tokens > upper) start = end = n - 1;
+        }
+        if (cfg.revised) {
+            start = std::max(0, start - int(cfg.extension_e * n / 100));
+            end = std::min(n - 1, end + int(cfg.extension_f * n / 100));
+        }
         double lo = infinity, hi = -infinity;
         int wlo = INT_MAX, whi = 0, tlo = INT_MAX, thi = 0;
-        for (int i = 0; i < n; ++i) {
-            double a = .5 - std::abs(tokens - centers[i]) / (2 * split);
-            affinity[i] = a;
-            lo = std::min(lo, a);
-            hi = std::max(hi, a);
+        for (int i = start; i <= end; ++i) {
+            lo = std::min(lo, affinity[i]);
+            hi = std::max(hi, affinity[i]);
             int w = e[i].running() + int(q[i].size()), t = e[i].tokens / 10000;
             wlo = std::min(wlo, w);
             whi = std::max(whi, w);
@@ -97,7 +120,7 @@ struct EngineSelector {
             if (q[i].size() < 2) ids.push_back(i);
         }
         if (ids.empty())
-            for (int i = 0; i < n; ++i) ids.push_back(i);
+            for (int i = start; i <= end; ++i) ids.push_back(i);
         for (int i : ids) {
             double a = (affinity[i] - lo) / std::max(hi - lo, 1e-9);
             double w = (e[i].running() + int(q[i].size()) - wlo) / std::max(double(whi - wlo), 1e-9);
@@ -106,25 +129,33 @@ struct EngineSelector {
         }
     }
 
-    int bucket(const Input &r, const Settings &cfg, const Engine *e, const Queue *q, Usage &usage) {
+    static int isolated_owner(const Input &r, const Settings &cfg, int large) {
+        const int ab = int(r.bucket_draw * 1000);
+        return r.input > (cfg.revised ? cfg.length_split : split)
+            ? owner(ab, large) : large + owner(ab, cfg.engines - large);
+    }
+
+    int bucket(const Input &r, const Settings &cfg, const Engine *e, const Queue *q, Usage &usage,
+               int long_count) {
         const int p = cfg.policy, n = cfg.engines;
         if (p == Sticky || p == Isolated) {
             ++usage.random_bucket;
             const int ab = int(r.bucket_draw * 1000);
             if (p == Sticky || n == 1) return owner(ab, n);
-            int large = std::min(n - 1, std::max(1, int(n * .1)));
-            return r.input > split ? owner(ab, large) : large + owner(ab, n - large);
+            return isolated_owner(r, cfg, long_count);
         }
         ids.clear();
         if (p == PD) return pd(e, cfg, r.bucket_draw);
         score.resize(n);
         if (p == Length)
-            length_scores(e, q, r.input, n);
+            length_scores(e, q, r.input, cfg);
         else if (p == Cache || p == Multi)
-            cache_scores(e, cfg);
+            cache_scores(e, q, cfg);
         else
             throw std::runtime_error("unrecognized bucket policy");
-        int k = std::min(int(ids.size()), std::max(5, int(std::sqrt(n))));
+        if (ids.empty()) return int(r.bucket_draw * n);
+        int k = std::min(int(ids.size()), cfg.revised && p != Length && cfg.top_k_buckets > 0
+                                         ? cfg.top_k_buckets : std::max(5, int(std::sqrt(n))));
         std::partial_sort(ids.begin(), ids.begin() + k, ids.end(), [&](int a, int b) {
             return score[a] == score[b] ? a < b : score[a] > score[b];
         });

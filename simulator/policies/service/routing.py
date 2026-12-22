@@ -105,9 +105,13 @@ def _hrw_score(bucket, service_id, weight):
 
 def observe_prefill(state, now, job):
     """Record only completed prefill work. Use five-second buckets."""
+    observe_uncached(state, now, job.service, job.req.input_tokens - job.reused)
+
+
+def observe_uncached(state, now, service, tokens):
     buckets = state.setdefault("uncached", {})
     counts = buckets.setdefault(int(now // 5000), {})
-    counts[job.service] = counts.get(job.service, 0) + job.req.input_tokens - job.reused
+    counts[service] = counts.get(service, 0) + tokens
 
 
 def _balanced(cfg, hits, state, now, u):
@@ -140,10 +144,20 @@ def choose_service(policy, req, services, cfg, u, state):
     if not services or len(services) != len(cfg.weights) or not all(services):
         raise ValueError("one nonempty set of engines per service weight required")
     if policy == "bin_pack":
+        order = cfg.service_order
+        eligible = []
         for i, group in enumerate(services):
             utilization = sum(e.prefilling for e in group) / (cfg.prefill_limit * len(group))
             if not any(e.queued for e in group) and utilization < 0.6:
-                return i
+                if not cfg.revised and order is None:
+                    return i
+                eligible.append(i)
+        if eligible:
+            # Unconfigured services all belong to the same priority tier.
+            if order is not None:
+                first = min(order[i] for i in eligible)
+                eligible = [i for i in eligible if order[i] == first]
+            return lottery([(i, cfg.weights[i]) for i in eligible], u)
     elif policy in ("cache_aware_pure", "cache_aware_balanced"):
         hits = [max(e.hit for e in group) for group in services]
         if policy == "cache_aware_balanced":

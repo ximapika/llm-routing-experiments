@@ -30,6 +30,13 @@ struct Settings {
     int traffic, services;
     int long_mask, prefer_split, min_long, max_short;
     double affinity_weight;
+    int revised, estimated, reported;
+    double report_ms, report_delay_ms, prefix_ttl_ms;
+    const double *weights, *service_order;
+    double service_hit_weight, prefill_bs_weight, engine_hit_weight, load_weight;
+    int top_k_buckets, length_split;
+    double length_z, length_a, length_b, length_c, length_d, extension_e, extension_f;
+    int length_steal_after, batch_queue_size, dynamic_sorted;
 };
 struct Grid {
     int nq, nc, nk, chunk, page;
@@ -42,6 +49,8 @@ struct Usage {
     double busy, device, flops;
     int fallback, random_bucket, batch_count, steals;
     int64_t prefill_chunks, prefill_tokens, evicted_blocks, peak_tokens;
+    int service_n, service_predicted, service_false, engine_n, engine_predicted, engine_false, load_n;
+    double service_hit_ae, engine_hit_ae, load_ae;
 };
 struct Segment {
     int id, depth;
@@ -52,8 +61,8 @@ struct Engine {
     std::deque<int> prefills;
     int tokens = 0, prefill_tokens = 0;
     double last_end = -infinity, busy = 0;
-    // Both placement decisions see the resident fraction at arrival.
-    // Execution rechecks the cache after any queueing delay.
+    // On a physical engine this is the resident fraction at arrival.
+    // The separate selection view can instead hold a prefix prediction.
     double hit = 0;
     int running() const { return int(prefills.size()); }
 };

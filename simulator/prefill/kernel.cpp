@@ -2,6 +2,7 @@
 // No generated-length field, decode kernel, KV transport, or decode feedback.
 #include "../policies/engine/admission.h"
 #include "../policies/service/selector.h"
+#include "observations.h"
 #include "types.h"
 #include <algorithm>
 #include <cmath>
@@ -145,20 +146,84 @@ class Replay {
     std::vector<Engine> engines;
     std::vector<int> ready;
     Admission admission;
+    const int *offsets;
+    const Segment *path;
+    PrefixIndex service_index;
+    std::vector<PrefixIndex> engine_indices;
+    std::vector<double> bucket_hits;
+    LoadReports reports;
     std::priority_queue<Event, std::vector<Event>, std::greater<Event>> events;
     double now = 0;
 
-    void complete(int index) {
+    int complete(int index) {
         auto &e = engines[index];
         int j = e.prefills.front();
         cache.publish(index, j);
-        if (cfg.traffic == Balanced) routing.observe(now, index / n, in[j].input - out[j].reused);
         e.last_end = now;
         e.prefills.pop_front();
         e.prefill_tokens -= in[j].input;
         e.tokens -= in[j].input;
         out[j].first = now;
         if (e.running()) ready.push_back(index);
+        return cfg.traffic == Balanced ? in[j].input - out[j].reused : 0;
+    }
+
+    void arrive(int j) {
+        const auto &r = in[j];
+        const bool by_service = ServiceSelector::needs_cache(cfg.traffic);
+        const bool by_engine = EngineSelector::needs_cache(cfg.policy);
+        if (by_service || by_engine) cache.snapshot(engines.data(), j, r.input);
+        const double sampled_at = reports.advance(now, routing);
+        const auto *queues = admission.snapshot();
+        ServiceSnapshot snapshot;
+        double actual_hits[max_services] = {};
+        int pending[max_services] = {};
+        for (int s = 0; s < services; ++s) {
+            for (int i = s * n; i < (s + 1) * n; ++i) {
+                actual_hits[s] = std::max(actual_hits[s], engines[i].hit);
+                pending[s] += engines[i].running();
+                if (!queues[i].empty()) snapshot.queued[s] = true;
+            }
+            snapshot.loads[s] = reports.utilization(s, pending[s]);
+            if (!cfg.estimated) snapshot.hits[s] = actual_hits[s];
+        }
+        if (cfg.estimated && by_service)
+            service_index.lookup(offsets[j], offsets[j + 1], path, r.input, true,
+                                 now, cfg.prefix_ttl_ms, snapshot.hits);
+        const int s = routing.choose(r, cfg, snapshot, sampled_at, usage);
+        if (s < 0 || s >= services) throw std::runtime_error("invalid service assignment");
+        if (cfg.estimated && by_service) service_index.remember(s);
+
+        const double *predictions = nullptr;
+        if (cfg.estimated && by_engine) {
+            std::fill(bucket_hits.begin(), bucket_hits.end(), 0.);
+            engine_indices[s].lookup(offsets[j], offsets[j + 1], path, r.input, false,
+                                     now, cfg.prefix_ttl_ms, bucket_hits.data());
+            predictions = bucket_hits.data();
+        }
+        const auto *view = reports.engine_view(s, engines.data(), predictions);
+        admission.enqueue(s, j, now, view);
+        if (cfg.estimated && by_engine) engine_indices[s].remember(out[j].bucket);
+        reports.record(now, s, engines.data(), true, 0, routing);
+
+        // Compare only the chosen targets against their arrival-time state.
+        // Execution may occur later, or on another engine after stealing.
+        if (now < cfg.start) return;
+        ++usage.load_n;
+        usage.load_ae += std::abs(snapshot.loads[s] - double(pending[s]) / (n * cfg.max_prefills));
+        if (by_service) {
+            ++usage.service_n;
+            usage.service_hit_ae += std::abs(snapshot.hits[s] - actual_hits[s]);
+            usage.service_predicted += snapshot.hits[s] > 0;
+            usage.service_false += snapshot.hits[s] > 0 && actual_hits[s] == 0;
+        }
+        if (by_engine) {
+            const int i = s * n + out[j].bucket;
+            ++usage.engine_n;
+            usage.engine_hit_ae += std::abs(view[i].hit - engines[i].hit);
+            usage.engine_predicted += view[i].hit > 0;
+            usage.engine_false += view[i].hit > 0 && engines[i].hit == 0;
+        }
     }
 
     // With no decoders, neither admission nor prefix visibility changes
@@ -203,7 +268,8 @@ public:
         : services(params.services), in(x), out(y), cfg(params), g(grid),
           cache(services * params.engines, segments, offsets, path, params.cache_tokens, meter),
           usage(meter), n(params.engines), engines(n * services),
-          admission(cfg, in, out, engines, ready, usage) {}
+          admission(cfg, in, out, engines, ready, usage), offsets(offsets), path(path),
+          engine_indices(services), bucket_hits(n), reports(cfg) {}
 
     void run(int count) {
         int cursor = 0;
@@ -213,23 +279,19 @@ public:
             now = std::min(next(), events.empty() ? infinity : std::get<0>(events.top()));
             now = std::min(now, timer);
             bool retry[max_services] = {};
+            long long uncached[max_services] = {};
             while (!events.empty() && std::get<0>(events.top()) == now) {
                 auto [when, index] = events.top();
                 events.pop();
-                complete(index);
+                uncached[index / n] += complete(index);
                 retry[index / n] = true;
             }
-            for (int s = 0; s < services; ++s)
-                if (retry[s] || admission.due(s, now)) admission.drain(s, now);
-            while (next() == now) {
-                int j = cursor++;
-                const auto &r = in[j];
-                if (ServiceSelector::needs_cache(cfg.traffic) || EngineSelector::needs_cache(cfg.policy))
-                    cache.snapshot(engines.data(), j, r.input);
-                int s = routing.choose(r, cfg, engines.data(), admission.snapshot(), now, usage);
-                if (s < 0 || s >= services) throw std::runtime_error("invalid service assignment");
-                admission.enqueue(s, j, now);
+            for (int s = 0; s < services; ++s) {
+                if (!retry[s] && !admission.due(s, now)) continue;
+                admission.drain(s, now);
+                if (cursor < count) reports.record(now, s, engines.data(), false, uncached[s], routing);
             }
+            while (next() == now) arrive(cursor++);
             // Same ordering as W1's scan of all idle engines, without a
             // global scan per completion on deployments with many engines.
             if (ready.size() > 1) std::sort(ready.begin(), ready.end());

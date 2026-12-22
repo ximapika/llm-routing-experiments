@@ -10,8 +10,12 @@
 
 namespace prefill {
 
+struct ServiceSnapshot {
+    double hits[max_services] = {}, loads[max_services] = {};
+    bool queued[max_services] = {};
+};
+
 struct ServiceSelector {
-    static constexpr double service_hit_weight = 10.;
     static bool needs_cache(int policy) {
         return policy == CacheAware || policy == LengthAware || policy == Pure || policy == Balanced;
     }
@@ -24,7 +28,7 @@ struct ServiceSelector {
     } bins[6];
 
     // Call once on the final chunk, using the entire input minus actual reuse.
-    void observe(double now, int s, int uncached) {
+    void observe(double now, int s, long long uncached) {
         int current = int(now / 5000);
         auto &bin = bins[current % 6];
         if (bin.id != current) {
@@ -34,22 +38,25 @@ struct ServiceSelector {
         bin.tokens[s] += uncached;
     }
 
-    int balanced(int services, double u, double now, const double *hits, double best) const {
+    int balanced(const Settings &cfg, double u, double now, const double *hits, double best) const {
+        const int services = cfg.services;
         const int current = int(now / 5000);
         long long tokens[max_services] = {};
         for (auto &bin : bins)
             if (bin.id > current - 6 && bin.id <= current)
                 for (int i = 0; i < services; ++i) tokens[i] += bin.tokens[i];
         const long long sum = std::accumulate(tokens, tokens + services, 0LL);
-        const double target = 1. / services;
+        const double total = std::accumulate(cfg.weights, cfg.weights + services, 0.);
         const double alpha = std::clamp((best - .25) / .30, 0., 1.);
         int indices[max_services];
         std::iota(indices, indices + services, 0);
         double shares[max_services];
         for (int i = 0; i < services; ++i) {
+            const double target = cfg.revised ? cfg.weights[i] / total : 1. / services;
             const double actual = sum ? double(tokens[i]) / sum : target;
             const double dev = std::clamp((target - actual) / target, -1., 1.);
-            const double exponent = alpha * service_hit_weight * hits[i] + (1 - alpha) * 2 * dev;
+            const double exponent = alpha * (cfg.revised ? cfg.service_hit_weight : 10.) * hits[i]
+                                    + (1 - alpha) * 2 * dev;
             shares[i] = target * std::pow(2., exponent);
         }
         return lottery(indices, shares, services, u);
@@ -65,50 +72,54 @@ struct ServiceSelector {
         return best * (scale(cfg.max_short) - x) / (scale(cfg.max_short) - hi);
     }
 
-    int choose(const Input &r, const Settings &cfg, const Engine *e, const Queue *q, double now,
+    int choose(const Input &r, const Settings &cfg, const ServiceSnapshot &snapshot, double now,
                Usage &usage) const {
-        const int policy = cfg.traffic, n = cfg.engines, services = cfg.services;
+        const int policy = cfg.traffic, services = cfg.services;
         const double u = r.service_draw;
-        if (policy == Weighted) return int(u * services);
-        if (policy == User || policy == HRW) {
-            // The request schema carries neither user nor session keys.
-            ++usage.fallback;
-            return int(u * services);
-        }
-        double hits[max_services] = {}, loads[max_services] = {}, best = 0.;
-        for (int s = 0; s < services; ++s) {
-            int pending = 0;
-            bool queued = false;
-            for (int i = s * n; i < (s + 1) * n; ++i) {
-                if (policy != BinPack) hits[s] = std::max(hits[s], e[i].hit);
-                if (policy == BinPack && !q[i].empty()) queued = true;
-                pending += int(e[i].prefills.size());
-            }
-            loads[s] = double(pending) / (n * cfg.max_prefills);
-            if (policy == BinPack && loads[s] < .6 && !queued) return s;
-            best = std::max(best, hits[s]);
-        }
-        if (policy == BinPack) {
-            ++usage.fallback;
-            return int(u * services);
-        }
-        if (policy == Balanced) return balanced(services, u, now, hits, best);
-
+        const double *loads = snapshot.loads, *hits = snapshot.hits;
         int order[max_services], count = 0;
         double shares[max_services], peak = -infinity;
+        if (policy == BinPack) {
+            double first = infinity;
+            for (int s = 0; s < services; ++s) {
+                if (snapshot.queued[s] || loads[s] >= .6) continue;
+                if (!cfg.revised && !cfg.service_order) return s;
+                const double priority = cfg.service_order ? cfg.service_order[s] : 0.;
+                if (priority > first) continue;
+                if (priority < first) count = 0;
+                first = priority;
+                order[count] = s;
+                shares[count++] = cfg.weights[s];
+            }
+            if (count) return lottery(order, shares, count, u);
+        }
+        if (policy == Weighted || policy == User || policy == HRW || policy == BinPack) {
+            // W2 lacks user/session keys. BinPack falls back when no tier is eligible.
+            if (policy != Weighted) ++usage.fallback;
+            if (!cfg.revised) return int(u * services);
+            std::iota(order, order + services, 0);
+            return lottery(order, cfg.weights, services, u);
+        }
+        const double best = *std::max_element(hits, hits + services);
+        const double service_hit_weight = cfg.revised ? cfg.service_hit_weight : 10.;
+        if (policy == Balanced) return balanced(cfg, u, now, hits, best);
+
         if (policy == Pure) {
             // Pure suppresses all lower-scoring services on a full hit.
             for (int s = 0; s < services; ++s) {
                 if (best >= 1. && hits[s] != best) continue;
                 order[count] = s;
-                shares[count++] = best >= 1. ? 1. : std::pow(2., service_hit_weight * hits[s]);
+                shares[count++] = (cfg.revised ? cfg.weights[s] : 1.) *
+                                  (best >= 1. ? 1. : std::pow(2., service_hit_weight * hits[s]));
             }
             return lottery(order, shares, count, u);
         }
         if (policy != CacheAware && policy != LengthAware)
             throw std::runtime_error("unrecognized traffic policy");
         for (int s = 0; s < services; ++s) {
-            double z = 20 * (1 - loads[s]) + service_hit_weight * hits[s];
+            double z = (cfg.revised ? std::log2(cfg.weights[s]) : 0.)
+                       + (cfg.revised ? cfg.prefill_bs_weight : 20.) * (1 - loads[s])
+                       + service_hit_weight * hits[s];
             if (policy == LengthAware) {
                 const bool longer = cfg.long_mask & (1 << s);
                 if (longer ? r.input < cfg.min_long : r.input > cfg.max_short) continue;

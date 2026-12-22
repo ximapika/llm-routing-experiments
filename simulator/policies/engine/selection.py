@@ -14,11 +14,15 @@ def _cache_bucket(engines: list[Load], cfg: PolicyConfig, u: float) -> int:
     for field, limit in (("prefilling", cfg.prefill_limit),
                          ("prefill_tokens", cfg.prefill_token_limit)):
         values = {i: getattr(engines[i], field) for i in ids}
+        if cfg.revised and field == "prefilling":
+            # Pending bucket requests consume request slots, not reported tokens.
+            values = {i: value + engines[i].queued for i, value in values.items()}
         least = min(values.values())
         ids = [i for i in ids if values[i] < limit or values[i] == least]
     # Normalize running requests by 40, omitting the common softmax offset.
     scores = {i: cfg.prefix_match_weight * engines[i].hit
-              - cfg.load_weight * engines[i].running / 40 for i in ids}
+              - cfg.load_weight * (engines[i].running + (engines[i].queued if cfg.revised else 0)) / 40
+              for i in ids}
     k = cfg.top_k_buckets or max(5, math.isqrt(len(engines)))
     return draw(scores, u, k, 2.0)
 
@@ -33,6 +37,31 @@ def _length_bucket(n: int, engines: list[Load], cfg: PolicyConfig, u: float) -> 
     # Overlapping length preferences, centered on an exponential grid.
     count = len(engines)
     split = cfg.length_split
+    if cfg.revised:
+        # Balance mode. Use the original experiment's centers and widths
+        # unless a deployment-specific (Z, A, B, C, D) is supplied.
+        z, a, b, c, d = cfg.length_window or (0, split, split, math.log(4), 2 * split)
+        affinity = []
+        start, end = count, 0
+        for i in range(count):
+            scale = math.expm1(c * i / count)
+            lo, hi = z + a * scale, d + b * scale
+            affinity.append(.5 - abs(n - (lo + hi) / 2) / (hi - lo))
+            if affinity[-1] > -1e-5:
+                start, end = min(start, i), i
+        if n > hi:
+            start = end = count - 1
+        start = max(0, start - int(cfg.extension_e * count / 100))
+        end = min(count - 1, end + int(cfg.extension_f * count / 100))
+        if start > end:
+            return int(u * count)
+        window = engines[start:end + 1]
+        aff = _normalize(affinity[start:end + 1])
+        work = _normalize([e.running + e.queued for e in window])
+        water = _normalize([e.tokens // 10000 for e in window])
+        ids = [i for i, e in enumerate(window) if e.queued < 2] or range(len(window))
+        scores = {start + i: aff[i] - work[i] - water[i] for i in ids}
+        return draw(scores, u, max(5, math.isqrt(count)), math.e)
     centers = [split * 4 ** (i / count) for i in range(count)]
     aff = _normalize([0.5 - abs(n - center) / (2 * split) for center in centers])
     work = _normalize([e.running + e.queued for e in engines])
@@ -51,8 +80,30 @@ def _owner(bucket, count):
     return extra + (bucket - cutoff) // width
 
 
-def _long_count(n):
-    return min(n - 1, max(1, int(0.1 * n)))
+def _long_count(n, share=0.1):
+    return min(n - 1, max(1, int(share * n)))
+
+
+def _isolated_owner(bucket, n, long_count, is_long):
+    if is_long:
+        return _owner(bucket, long_count)
+    return long_count + _owner(bucket, n - long_count)
+
+
+def _adjust_isolation(req, loads, cfg, state, is_long):
+    """Each simulated worker is one independently scheduled isolated instance."""
+    share = state.get("long_share", .1)
+    previous = _long_count(len(loads), share)
+    group = loads[:previous] if is_long else loads[previous:]
+    queued = sum(e.queued for e in group)
+    if (cfg.batch_queue_size // 4 <= queued < cfg.batch_queue_size
+            and req.arrival_ms >= state.get("next_adjustment", -math.inf)):
+        share = min(.9, max(.1, share + (.1 if is_long else -.1)))
+        state["next_adjustment"] = req.arrival_ms + 30_000
+        state["long_share"] = share
+        if _long_count(len(loads), share) != previous:
+            state["reshard"] = True
+    return _long_count(len(loads), share)
 
 
 def _pd(loads, cfg, u):
@@ -85,8 +136,7 @@ def choose_bucket(policy, req, loads, cfg, u, state):
         state["random_bucket"] = state.get("random_bucket", 0) + 1
     n = len(loads)
     if policy == ISOLATED and n > 1:
-        long = _long_count(n)
-        if req.input_tokens > cfg.length_split:
-            return _owner(bucket, long)
-        return long + _owner(bucket, n - long)
+        is_long = req.input_tokens > cfg.length_split
+        long = _adjust_isolation(req, loads, cfg, state, is_long) if cfg.revised else _long_count(n)
+        return _isolated_owner(bucket, n, long, is_long)
     return _owner(bucket, n)

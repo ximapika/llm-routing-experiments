@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes as ct
 import hashlib
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -24,13 +25,22 @@ class Settings(ct.Structure):
     _fields_ = (_fields(ct.c_int, "engines policy max_requests max_tokens max_prefills prefill_tokens steal cache_tokens")
                 + _fields(ct.c_double, "start stop")
                 + _fields(ct.c_int, "traffic services long_mask prefer_split min_long max_short")
-                + _fields(ct.c_double, "affinity_weight"))
+                + _fields(ct.c_double, "affinity_weight")
+                + _fields(ct.c_int, "revised estimated reported")
+                + _fields(ct.c_double, "report_ms report_delay_ms prefix_ttl_ms")
+                + _fields(ct.POINTER(ct.c_double), "weights service_order")
+                + _fields(ct.c_double, "service_hit_weight prefill_bs_weight engine_hit_weight load_weight")
+                + _fields(ct.c_int, "top_k_buckets length_split")
+                + _fields(ct.c_double, "length_z length_a length_b length_c length_d extension_e extension_f")
+                + _fields(ct.c_int, "length_steal_after batch_queue_size dynamic_sorted"))
 
 
 class Usage(ct.Structure):
     _fields_ = (_fields(ct.c_double, "busy device flops")
                 + _fields(ct.c_int, "fallback random_bucket batch_count steals")
-                + _fields(ct.c_int64, "prefill_chunks prefill_tokens evicted_blocks peak_tokens"))
+                + _fields(ct.c_int64, "prefill_chunks prefill_tokens evicted_blocks peak_tokens")
+                + _fields(ct.c_int, "service_n service_predicted service_false engine_n engine_predicted engine_false load_n")
+                + _fields(ct.c_double, "service_hit_ae engine_hit_ae load_ae"))
 
 
 def compile_kernel(directory):
@@ -73,11 +83,20 @@ def replay(lib, grid, data, inputs, route, policy, spec, *, config, length_routi
     if nseg > len(data.paths) or np.any(data.paths < 0):
         raise ValueError("Invalid segment ID or depth")
     roles = length_routing
+    p = config.policy
+    vector = ct.c_double * len(p.weights)
+    split = p.length_split
+    window = p.length_window or (0, split, split, math.log(4), 2 * split)
     cfg = Settings(config.engines_per_service, PREFILL_ENGINES.index(policy), config.request_limit, config.token_limit,
                    config.policy.prefill_limit, config.policy.prefill_token_limit, config.steal_after,
                    config.cache_tokens, spec.warmup_ms, spec.window_ms, ROUTES.index(route), len(config.policy.weights),
                    sum(1 << s for s in roles["long_services"]), roles["split"], roles["long_min"],
-                   roles["short_max"], roles["weight"])
+                   roles["short_max"], roles["weight"], p.revised, p.estimated, p.reported,
+                   p.report_ms, p.report_delay_ms, p.prefix_ttl_ms,
+                   vector(*p.weights), vector(*p.service_order) if p.service_order else None,
+                   p.cache_hit_weight, p.prefill_bs_weight, p.prefix_match_weight, p.load_weight,
+                   p.top_k_buckets or 0, split, *window, p.extension_e, p.extension_f,
+                   p.length_steal_after, p.batch_queue_size, p.dynamic_sorted)
     out = np.empty(n, dtype=JOB)
     stats, error = Usage(), ct.create_string_buffer(256)
     rc = lib.replay(n, inputs.ctypes.data, out.ctypes.data, cfg, grid, nseg,

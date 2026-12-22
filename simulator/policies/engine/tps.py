@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 
 from . import TPS
-from .admission import available
+from .admission import available, take_sorted
 from ...frontier_cache import CacheEngine, CacheReplay, CacheService
 from ...simulation import uniform
 
@@ -27,6 +27,7 @@ class TPSEngine(CacheEngine):
         self.span_start = self.steps = self.step_ms = 0
         self.sample_at = -1
         self.sample_tps = None
+        self.sample_count = 0
 
     def launch(self, now, model, horizon, single_step):
         steps, cost = super().launch(now, model, horizon, single_step)
@@ -44,6 +45,7 @@ class TPSEngine(CacheEngine):
             return self.sample_tps
         self.sample_at = tick
         self.sample_tps = None
+        self.sample_count = len(self.decoders)
         if self.decoders:
             # Include only tokens already emitted by the sampled clock tick.
             extra = 0
@@ -85,6 +87,7 @@ class TPSService(CacheService):
         self.history = {}
         self.engines = [TPSEngine(cfg, self.history) for _ in self.engines]
         self.state["backoffs"] = 0
+        self.cycle_due = None
 
     def reference_tps(self, now):
         """Last completed service minute, refreshed every 10 s after startup."""
@@ -96,6 +99,8 @@ class TPSService(CacheService):
         return count * 1000 / duration if duration > 0 else None
 
     def drain(self, now):
+        if self.cfg.policy.revised:
+            return self._drain_instance(now)
         queue = self.queues[0]
         if not queue:
             return
@@ -124,7 +129,55 @@ class TPSService(CacheService):
             self.engines[i].retry_at = None
             self.engines[i].admit(queue.popleft(), i, now)
 
+    def _drain_instance(self, now):
+        # One scheduler controls this service's local workers. Sample over
+        # handlers (not engine means) and pause the whole fetch cycle.
+        if self.cycle_due is not None and now < self.cycle_due:
+            return
+        queue = self.queues[0]
+        reference = self.reference_tps(now)
+        node = None
+        if reference is not None:
+            count = total = 0
+            for e in self.engines:
+                sample = e.node_tps(now)
+                if sample is not None:
+                    count += e.sample_count
+                    total += sample * e.sample_count
+            if count:
+                node = total / count
+        slow = node is not None and node < RATIO * reference
+        while True:
+            if self.cycle_due is None and slow and any(e.running for e in self.engines):
+                self.cycle_due = now + BACKOFF_MS
+                self.state["backoffs"] += 1
+                return
+            # A completed delay buys one fetch attempt, even if still slow.
+            self.cycle_due = None
+            if not queue:
+                return
+            n = len(self.engines)
+            if (sum(e.running for e in self.engines) >= n * self.cfg.request_limit
+                    or sum(e.tokens for e in self.engines) >= n * self.cfg.token_limit
+                    or sum(len(e.prefills) for e in self.engines) >= n * self.cfg.policy.prefill_limit
+                    or sum(e.prefill_tokens for e in self.engines) >= n * self.cfg.policy.prefill_token_limit):
+                return
+            ids = [i for i, e in enumerate(self.engines) if available(e, self.cfg)]
+            if not ids:
+                return
+            job = take_sorted(self, uniform) if self.cfg.policy.dynamic_sorted else queue.popleft()
+            if job is None:
+                return
+            least = min(self.engines[i].running for i in ids)
+            ties = [i for i in ids if self.engines[i].running == least]
+            i = ties[int(uniform(self.seed, job.req, "tie") * len(ties))]
+            self.engines[i].admit(job, i, now)
+
     def next_wakeup(self, now):
+        if self.cfg.policy.revised:
+            if self.cycle_due is not None and self.cycle_due > now:
+                return self.cycle_due
+            return math.inf
         if not self.queues[0]:
             return math.inf
         return min((e.retry_at for e in self.engines

@@ -10,11 +10,12 @@ import math
 from typing import TYPE_CHECKING
 
 from .constants import CACHE_TOKENS
+from .observations import Observations
 from .policies import engine as engine_policy, service as service_policy
-from .policies.base import Load, PolicyConfig
+from .policies.base import PolicyConfig
 from .policies.engine import admission
 from .policies.engine.selection import choose_bucket
-from .policies.service.routing import choose_service, observe_prefill
+from .policies.service.routing import observe_prefill
 
 if TYPE_CHECKING:
     from .frontier_cache import PageRequest
@@ -60,6 +61,7 @@ class Engine:
         self.tokens = self.prefill_tokens = 0
         self.busy = False
         self.busy_in_window = 0.0
+        self.service_meter = self.reports = None
 
     @property
     def running(self):
@@ -70,11 +72,17 @@ class Engine:
         self.prefills.append(job)
         self.tokens += job.req.input_tokens
         self.prefill_tokens += job.req.input_tokens
+        if self.service_meter:
+            self.service_meter.change(now, job, 1)
+        if self.reports:
+            self.reports.record(now, self)
 
     def complete(self, now, steps):
         self.busy = False
         if steps == 0:
             job = self.prefills.popleft()
+            if self.service_meter:
+                self.service_meter.change(now, job, -1)
             self.prefill_tokens -= job.req.input_tokens
             self.cache.publish(job.req)
             job.first, job.generated = now, 1
@@ -94,6 +102,8 @@ class Engine:
             else:
                 survivors.append(job)
         self.decoders = survivors
+        if self.reports:
+            self.reports.record(now, self)
 
 
 def uniform(seed, req, stage):
@@ -112,15 +122,11 @@ class Service:
         self.bucketed = batching in engine_policy.BUCKETED
         self.queues = [deque() for _ in self.engines] if self.bucketed else [deque()]
 
-    def snapshot(self, req):
-        return [Load(e.running, e.tokens, len(e.prefills), e.prefill_tokens,
-                     len(self.queues[i if self.bucketed else 0]), e.cache.peek(req) / req.input_tokens)
-                for i, e in enumerate(self.engines)]
-
-    def enqueue(self, job, loads):
+    def enqueue(self, job, loads, observations):
         if self.bucketed:
             u = uniform(self.seed, job.req, "bucket")
             job.bucket = choose_bucket(self.batching, job.req, loads, self.cfg.policy, u, self.state)
+            observations.selected(job, loads)
         self.queues[job.bucket or 0].append(job)
 
     def drain(self, now):
@@ -156,6 +162,8 @@ class Replay:
         if self.model.counters["prefill_calls"]:
             raise ValueError("use a fresh replay for each seed and policy")
         engines = [e for service in self.services for e in service.engines]
+        observations = Observations(self, warmup_ms)
+        self.diagnostics = observations.diagnostics
         events, jobs = [], []
         cursor = 0
 
@@ -169,7 +177,7 @@ class Replay:
             # Complete all kernels first. Queue heads already waiting get priority.
             while events and events[0][0] == now:
                 _, index, steps = heapq.heappop(events)
-                if (self.traffic == "cache_aware_balanced" and not steps
+                if (self.traffic == "cache_aware_balanced" and not observations.meter and not steps
                         and getattr(engines[index], "prefill_final", True)):
                     observe_prefill(self.route_state, now, engines[index].prefills[0])
                 engines[index].complete(now, steps)
@@ -178,14 +186,18 @@ class Replay:
             while arrival() == now:
                 req = requests[cursor]
                 cursor += 1
-                states = [s.snapshot(req) for s in self.services]
                 u = uniform(self.seed, req, "service")
-                self.route_state["now_ms"] = now
-                sid = choose_service(self.traffic, req, states, self.cfg.policy, u, self.route_state)
+                sid, loads = observations.route(req, now, u)
                 job = Job(req, now, sid)
                 jobs.append(job)
-                self.services[sid].enqueue(job, states[sid])
+                self.services[sid].enqueue(job, loads, observations)
                 self.services[sid].drain(now)
+            # No further routing decisions after the final arrival. Avoid
+            # retaining a long tail of decode reports while queues drain.
+            if cursor == len(requests) and observations.meter:
+                for engine in engines:
+                    engine.service_meter = engine.reports = None
+                observations.meter = None
             if self.batching == engine_policy.BATCH:
                 wakeup = min(admission.next_wakeup(s, now) for s in self.services)
                 if wakeup <= now:

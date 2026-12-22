@@ -14,6 +14,7 @@ import tempfile
 import numpy as np
 
 from simulator import matrix as mx
+from simulator.modes import DIAGNOSTICS, add_options, progress, scenarios
 from simulator.constants import CHUNK
 from simulator.efficiency import Meter
 from simulator.frontier.time import DEFAULT_TIMING_DIR, timing_metadata
@@ -33,9 +34,9 @@ LENGTH_ROUTING = dict(long_services=tuple(range(1, SERVICES)),
                       split=24_576, short_max=49_152, long_min=12_288, weight=5.0)
 
 
-def replay(lib, grid, data, inputs, route, policy, spec):
+def replay(lib, grid, data, inputs, route, policy, spec, config=CONFIG):
     return replay_prefill(lib, grid, data, inputs, route, policy, spec,
-                          config=CONFIG, length_routing=LENGTH_ROUTING)
+                          config=config, length_routing=LENGTH_ROUTING)
 
 
 def quantiles(arr, ps):
@@ -79,14 +80,17 @@ def score(data, jobs, stats, spec, meter):
     eff = meter.results(engines, spec.scored_ms)
     if not eff['gpu_util_pct'] <= 100*stats.busy/(engines*spec.scored_ms)+1e-6 <= 100.00001:
         raise ValueError("GPU utilization exceeds engine occupancy")
-    timing = {k: getattr(stats, k) for k,_ in Usage._fields_[3:]}
+    timing = {k: getattr(stats, k) for k,_ in Usage._fields_[3:] if k not in DIAGNOSTICS}
     timing.update(mixed_steps=0, decode_tokens=0)
     return dict(metrics=metrics(samples, counts, eff, spec.scored_ms/1000), counts=counts, timing=timing,
+                steals=int(np.count_nonzero(sel & (jobs["bucket"] >= 0) & (jobs["engine"] != jobs["bucket"]))),
+                diagnostics={k: getattr(stats, k) for k in DIAGNOSTICS},
                 drain_ms=max(0., float(first.max())-spec.window_ms)), samples
 
 
-def init(path, data, spec, timing_dir):
-    global _lib, _data, _spec, _timing, _meter
+def init(path, data, spec, timing_dir, config=CONFIG):
+    global _lib, _data, _spec, _timing, _meter, _config
+    _config = config
     _lib, _data, _spec = open_kernel(path), data, spec
     model, _timing = _grid(timing_dir)
     _meter = Meter(model)
@@ -102,7 +106,7 @@ def trial(key):
     route, policy, seed = key
     windows, parts = [], []
     for data, inputs in zip(_data, paired(seed)):
-        jobs, stats = replay(_lib, _timing, data, inputs, route, policy, _spec)
+        jobs, stats = replay(_lib, _timing, data, inputs, route, policy, _spec, _config)
         w, cols = score(data, jobs, stats, _spec, _meter)
         windows.append(w)
         parts.append(cols)
@@ -117,7 +121,7 @@ def trial(key):
     return dict(traffic=route, batching=policy, seed=seed, windows=windows, metrics=pooled, by_input=by)
 
 
-def sweep(data, spec, workers, timing_dir, output):
+def sweep(data, spec, workers, timing_dir, output, *, mode="legacy", config=CONFIG):
     if workers < 1:
         raise ValueError("workers must be positive")
     if len(ROUTES) != 8 or len(ENGINES) != 10:
@@ -128,16 +132,17 @@ def sweep(data, spec, workers, timing_dir, output):
     order = sorted(keys, key=lambda k: k[2])
     with tempfile.TemporaryDirectory() as folder:
         path = compile_kernel(folder)
-        args = (path, data, spec, timing_dir)
+        args = (path, data, spec, timing_dir, config)
+        name = f"W2 {mode}"
         if workers == 1:
             init(*args)
-            results = {k: trial(k) for k in order}
+            results = dict(zip(order, progress(map(trial, order), len(order), name)))
         else:
             with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"),
                                      initializer=init, initargs=args) as pool:
-                results = dict(zip(order, pool.map(trial, order)))
-    profile = dict(workload="W2", windows=[d.meta for d in data], source=source_info(spec),
-                   config=asdict(CONFIG), rate=1, length_routing=LENGTH_ROUTING,
+                results = dict(zip(order, progress(pool.map(trial, order), len(order), name)))
+    profile = dict(workload="W2", mode=mode, windows=[d.meta for d in data], source=source_info(spec),
+                   config=asdict(config), rate=1, length_routing=LENGTH_ROUTING,
                    window_ms=spec.window_ms, warmup_ms=spec.warmup_ms, seeds=SEEDS,
                    traffic=ROUTES, batching=ENGINES, reference=mx.REFERENCE, control=mx.CONTROL,
                    **metadata, prefill_chunk=CHUNK, mixed_prefill_decode=False,
@@ -151,10 +156,12 @@ def sweep(data, spec, workers, timing_dir, output):
 def main(*, full=False):
     parser = argparse.ArgumentParser(description=__doc__)
     add_arguments(parser)
+    add_options(parser)
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--timing-dir", type=Path, default=DEFAULT_TIMING_DIR)
     args = parser.parse_args()
     try:
+        cases = scenarios(args, CONFIG)
         args.trace, args.start_ms = resolve_trace(args.trace, args.start_ms, args.window_ms)
         spec = Spec.from_args(args)
         check_timing(args.timing_dir, auto_fit=full)
@@ -165,10 +172,11 @@ def main(*, full=False):
         from .analyze import analyze_windows
         analyze_windows(data, eligible, spec, args.output, args.workers)
         del eligible
-    sweep(data, spec, args.workers, args.timing_dir, args.output)
-    print(f"Wrote {len(ROUTES)*len(ENGINES)} combinations × {len(SEEDS)} seeds to {args.output / 'results.json'}")
-    if full:
-        report_results("W2", args.output)
+    for mode, config, output in cases:
+        sweep(data, spec, args.workers, args.timing_dir, output, mode=mode, config=config)
+        print(f"Wrote {len(ROUTES)*len(ENGINES)} combinations × {len(SEEDS)} seeds to {output / 'results.json'}")
+        if full:
+            report_results("W2", output)
 
 
 if __name__ == "__main__":

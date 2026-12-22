@@ -21,6 +21,7 @@ from simulator.frontier.time import DEFAULT_TIMING_DIR, FrontierTime, timing_met
 from simulator.efficiency import Meter, DENSE_TFLOPS
 from simulator.policies.engine.tps import TPSReplay
 from simulator.matrix import ROUTES, ENGINES, SEEDS, CONFIG, REFERENCE, CONTROL
+from simulator.modes import add_options, scenarios, progress
 from tools.experiment import check_timing, report_results
 from .workload import DEFAULT_MODEL, load_windows, resolve_trace
 
@@ -46,15 +47,16 @@ def _metrics(samples, counts, seconds, quantiles):
     return result
 
 
-def run_window(rows, meta, traffic, batching, seed, native, *, timing_dir=None, warmup_ms=WARM):
+def run_window(rows, meta, traffic, batching, seed, native, *, timing_dir=None, warmup_ms=WARM,
+               config=CONFIG):
     cls = TPSReplay if batching == TPS else CacheReplay
-    sim = cls(CONFIG, traffic, batching, seed, model=FrontierTime(timing_dir))
+    sim = cls(config, traffic, batching, seed, model=FrontierTime(timing_dir))
     meter = Meter(sim.model)
     sim.model.observe_launch = meter
     engines = [e for s in sim.services for e in s.engines]
     if native:
         for engine in engines:
-            engine.cache = page_pool.MatrixPool(CONFIG.cache_tokens)
+            engine.cache = page_pool.MatrixPool(config.cache_tokens)
     duration = meta["end_ms"] - meta["start_ms"]
     jobs = sim.run(rows, meta["start_ms"], meta["end_ms"], warmup_ms)
     # Latency follows arrivals through drain. Throughput counts completions inside
@@ -64,15 +66,15 @@ def run_window(rows, meta, traffic, batching, seed, native, *, timing_dir=None, 
     samples = dict(ttft=[j.first - j.arrival for j in measured],
                    tpot=[(j.finish - j.first) / (j.generated - 1) for j in measured if j.generated > 1],
                    e2e=[j.finish - j.arrival for j in measured])
-    good = sum(j.first - j.arrival <= CONFIG.slo_ttft_ms and
-               (j.generated == 1 or (j.finish - j.first) / (j.generated - 1) <= CONFIG.slo_tpot_ms)
+    good = sum(j.first - j.arrival <= config.slo_ttft_ms and
+               (j.generated == 1 or (j.finish - j.first) / (j.generated - 1) <= config.slo_tpot_ms)
                for j in measured)
     timing = sim.model.counters
     counts = dict(requests=len(measured), tokens=sum(j.req.input_tokens for j in measured),
                   cached=sum(j.reused for j in measured), hits=sum(j.reused > 0 for j in measured),
                   slo=good, completed=len(finished), output=sum(j.generated for j in finished),
-                  ttft_pass=sum(t <= CONFIG.slo_ttft_ms for t in samples["ttft"]),
-                  tpot_pass=sum(t <= CONFIG.slo_tpot_ms for t in samples["tpot"]),
+                  ttft_pass=sum(t <= config.slo_ttft_ms for t in samples["ttft"]),
+                  tpot_pass=sum(t <= config.slo_tpot_ms for t in samples["tpot"]),
                   tpot_samples=len(samples["tpot"]), decoded=timing["decode_tokens"], finished=len(jobs))
     if (len(rows) != len(jobs) or len(rows) + counts["decoded"] != meta["output_tokens"]
             or counts["requests"] != meta["scored_requests"] or counts["tokens"] != meta["scored_input_tokens"]
@@ -92,6 +94,7 @@ def run_window(rows, meta, traffic, batching, seed, native, *, timing_dir=None, 
     if metrics["gpu_util_pct"] > sim.busy_pct + 1e-6:
         raise ValueError("device active time exceeds engine occupancy")
     return dict(metrics=metrics, counts=counts, timing=dict(timing), drain_ms=drain,
+                diagnostics=sim.diagnostics if config.policy.revised else {},
                 steals=sum(j.bucket is not None and j.bucket != j.engine for j in measured),
                 evictions=sum(e.cache.evictions for e in engines),
                 fallback=sim.route_state.get("weighted_fallbacks", 0),
@@ -99,8 +102,9 @@ def run_window(rows, meta, traffic, batching, seed, native, *, timing_dir=None, 
                    for k in ("backoffs", "random_bucket", "batch_count")}), samples
 
 
-def _init(data, warmup_ms, timing_dir, native):
-    global _data, _warmup, _timing_dir, _native
+def _init(data, warmup_ms, timing_dir, native, config=CONFIG):
+    global _data, _warmup, _timing_dir, _native, _config
+    _config = config
     _data, _warmup, _timing_dir, _native = data, warmup_ms, timing_dir, native
     if native:
         page_pool.build()
@@ -113,9 +117,9 @@ def _worker(task):
     for rows, meta in _data:
         args = (rows, meta, traffic, batching, seed)
         try:
-            result, values = run_window(*args, _native, timing_dir=_timing_dir, warmup_ms=_warmup)
+            result, values = run_window(*args, _native, timing_dir=_timing_dir, warmup_ms=_warmup, config=_config)
         except page_pool.PoolOverflow:
-            result, values = run_window(*args, False, timing_dir=_timing_dir, warmup_ms=_warmup)
+            result, values = run_window(*args, False, timing_dir=_timing_dir, warmup_ms=_warmup, config=_config)
         scored_ms += meta["end_ms"] - meta["start_ms"] - _warmup
         windows.append(result)
         samples.append(values)
@@ -126,21 +130,22 @@ def _worker(task):
     return dict(traffic=traffic, batching=batching, seed=seed, windows=windows, metrics=metrics)
 
 
-def sweep(data, warmup_ms, workers, timing_dir, output, native=True):
+def sweep(data, warmup_ms, workers, timing_dir, output, native=True, *, mode="legacy", config=CONFIG):
     if workers < 1:
         raise ValueError("workers must be positive")
     metadata = timing_metadata(timing_dir)
     tasks = list(product(ROUTES, ENGINES, SEEDS))
-    args = (data, warmup_ms, timing_dir, native and shutil.which(os.environ.get("CXX", "c++")) is not None)
+    args = (data, warmup_ms, timing_dir, native and shutil.which(os.environ.get("CXX", "c++")) is not None, config)
+    name = f"W1 {mode}"
     if workers == 1:
         _init(*args)
-        runs = [_worker(task) for task in tasks]
+        runs = list(progress(map(_worker, tasks), len(tasks), name))
     else:
         with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"),
                                  initializer=_init, initargs=args) as pool:
-            runs = list(pool.map(_worker, tasks))
+            runs = list(progress(pool.map(_worker, tasks), len(tasks), name))
     windows = [meta for _, meta in data]
-    profile = dict(workload="W1", windows=windows, config=asdict(CONFIG), rate=1,
+    profile = dict(workload="W1", mode=mode, windows=windows, config=asdict(config), rate=1,
                    window_ms=windows[0]["end_ms"] - windows[0]["start_ms"],
                    warmup_ms=warmup_ms, seeds=SEEDS, traffic=ROUTES, batching=ENGINES,
                    reference=REFERENCE, control=CONTROL, **metadata, prefill_chunk=CHUNK,
@@ -154,6 +159,7 @@ def sweep(data, warmup_ms, workers, timing_dir, output, native=True):
 
 def main(*, full=False):
     parser = argparse.ArgumentParser(description=__doc__)
+    add_options(parser)
     parser.add_argument("--trace", type=Path,
                         help="Local JSONL file, optionally gzipped, or directory (default: w1/trace)")
     parser.add_argument("--index", type=Path, help="Optional request index for large access logs")
@@ -167,6 +173,7 @@ def main(*, full=False):
     parser.add_argument("--python-pool", action="store_true", help="Disable the optional C++17 page cache")
     args = parser.parse_args()
     try:
+        cases = scenarios(args, CONFIG)
         if args.trace is None:
             args.trace = TRACE_DIR
             local_index = TRACE_DIR / "index" / "requests.jsonl.gz"
@@ -178,10 +185,12 @@ def main(*, full=False):
                             model=args.model, index_path=args.index)
     except (ValueError, FileNotFoundError) as exc:
         parser.error(str(exc))
-    sweep(data, args.warmup_ms, args.workers, args.timing_dir, args.output, not args.python_pool)
-    print(f"Wrote {len(ROUTES)*len(ENGINES)} combinations × {len(SEEDS)} seeds to {args.output / 'results.json'}")
-    if full:
-        report_results("W1", args.output)
+    for mode, config, output in cases:
+        sweep(data, args.warmup_ms, args.workers, args.timing_dir, output, not args.python_pool,
+              mode=mode, config=config)
+        print(f"Wrote {len(ROUTES)*len(ENGINES)} combinations × {len(SEEDS)} seeds to {output / 'results.json'}")
+        if full:
+            report_results("W1", output)
 
 
 if __name__ == "__main__":
