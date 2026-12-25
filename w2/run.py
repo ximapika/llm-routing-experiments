@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, replace
-from functools import lru_cache
+from functools import lru_cache, partial
 from itertools import product
 import json
 import multiprocessing
@@ -34,9 +34,14 @@ LENGTH_ROUTING = dict(long_services=tuple(range(1, SERVICES)),
                       split=24_576, short_max=49_152, long_min=12_288, weight=5.0)
 
 
+def length_roles(config):
+    # Keep one short-preferring service at each pool size.
+    return dict(LENGTH_ROUTING, long_services=tuple(range(1, len(config.policy.weights))))
+
+
 def replay(lib, grid, data, inputs, route, policy, spec, config=CONFIG):
     return replay_prefill(lib, grid, data, inputs, route, policy, spec,
-                          config=config, length_routing=LENGTH_ROUTING)
+                          config=config, length_routing=length_roles(config))
 
 
 def quantiles(arr, ps):
@@ -45,18 +50,18 @@ def quantiles(arr, ps):
     return [float(x) for x in np.partition(arr, loc)[loc]]
 
 
-def band_summary(samples):
+def band_summary(samples, config=CONFIG):
     ttft, queue, execute, tokens, cached = samples
     n = len(tokens)
     return dict(n=n, ttft_p90_ms=quantiles(ttft, [90])[0] if n else None,
                 queue_p90_ms=quantiles(queue, [90])[0] if n else None,
                 prefill_p90_ms=quantiles(execute, [90])[0] if n else None,
                 kv_reuse_pct=100*int(cached.sum())/int(tokens.sum()) if n else None,
-                ttft_pass_pct=100*int((ttft <= CONFIG.slo_ttft_ms).sum())/n if n else None)
+                ttft_pass_pct=100*int((ttft <= config.slo_ttft_ms).sum())/n if n else None)
 
 
-def metrics(samples, counts, efficiency, seconds):
-    m = band_summary(samples)
+def metrics(samples, counts, efficiency, seconds, config=CONFIG):
+    m = band_summary(samples, config)
     m.pop("n")
     for p, value in zip((50,95,99), quantiles(samples[0], (50,95,99))):
         m[f"ttft_p{p}_ms"] = value
@@ -64,25 +69,25 @@ def metrics(samples, counts, efficiency, seconds):
                 input_tokens_s=counts['completed_inputs']/seconds, **efficiency)
 
 
-def score(data, jobs, stats, spec, meter):
+def score(data, jobs, stats, spec, meter, config=CONFIG):
     first, a, n = jobs['first'], data.arrival, data.lengths
     sel = a >= spec.warmup_ms
     done = (first >= spec.warmup_ms) & (first < spec.window_ms)
     samples = tuple(x[sel] for x in (first-a, jobs['prefill_start']-a, first-jobs['prefill_start'],
                                      n, jobs['reused']))
     counts = dict(requests=int(sel.sum()), tokens=int(samples[3].sum()), cached=int(samples[4].sum()),
-                  ttft_pass=int((samples[0] <= CONFIG.slo_ttft_ms).sum()), completed=int(done.sum()),
+                  ttft_pass=int((samples[0] <= config.slo_ttft_ms).sum()), completed=int(done.sum()),
                   completed_inputs=int(n[done].sum()), finished=len(first))
     if counts["requests"] != data.meta["scored"] or counts["tokens"] != data.meta["scored_input_tokens"]:
         raise ValueError("Measurement window mismatch")
     meter.device_ms, meter.flops = stats.device, stats.flops
-    engines = SERVICES * ENGINES_PER_SERVICE
+    engines = len(config.policy.weights) * config.engines_per_service
     eff = meter.results(engines, spec.scored_ms)
     if not eff['gpu_util_pct'] <= 100*stats.busy/(engines*spec.scored_ms)+1e-6 <= 100.00001:
         raise ValueError("GPU utilization exceeds engine occupancy")
     timing = {k: getattr(stats, k) for k,_ in Usage._fields_[3:] if k not in DIAGNOSTICS}
     timing.update(mixed_steps=0, decode_tokens=0)
-    return dict(metrics=metrics(samples, counts, eff, spec.scored_ms/1000), counts=counts, timing=timing,
+    return dict(metrics=metrics(samples, counts, eff, spec.scored_ms/1000, config), counts=counts, timing=timing,
                 steals=int(np.count_nonzero(sel & (jobs["bucket"] >= 0) & (jobs["engine"] != jobs["bucket"]))),
                 diagnostics={k: getattr(stats, k) for k in DIAGNOSTICS},
                 drain_ms=max(0., float(first.max())-spec.window_ms)), samples
@@ -102,26 +107,32 @@ def paired(seed):
     return [pack(d, seed) for d in _data]
 
 
-def trial(key):
+def trial(key, *, observer=None):
     route, policy, seed = key
-    windows, parts = [], []
+    windows, parts, observed = [], [], []
     for data, inputs in zip(_data, paired(seed)):
         jobs, stats = replay(_lib, _timing, data, inputs, route, policy, _spec, _config)
-        w, cols = score(data, jobs, stats, _spec, _meter)
+        w, cols = score(data, jobs, stats, _spec, _meter, _config)
+        if observer is not None:
+            observed.append((data, jobs))
         windows.append(w)
         parts.append(cols)
     samples = [np.concatenate(cols) for cols in zip(*parts)]
     lengths = samples[3]
     masks = {"short": lengths <= SHORT, "middle": (lengths > SHORT) & (lengths < LONG),
              "long": lengths >= LONG}
-    by = {k: band_summary([v[mask] for v in samples]) for k,mask in masks.items()}
+    by = {k: band_summary([v[mask] for v in samples], _config) for k,mask in masks.items()}
     counts = {k: sum(w["counts"][k] for w in windows) for k in windows[0]["counts"]}
     eff = {k: sum(w["metrics"][k] for w in windows)/len(windows) for k in ("gpu_util_pct","mfu_pct")}
-    pooled = metrics(samples, counts, eff, len(windows)*_spec.scored_ms/1000)
-    return dict(traffic=route, batching=policy, seed=seed, windows=windows, metrics=pooled, by_input=by)
+    pooled = metrics(samples, counts, eff, len(windows)*_spec.scored_ms/1000, _config)
+    result = dict(traffic=route, batching=policy, seed=seed, windows=windows, metrics=pooled, by_input=by)
+    if observer is not None:
+        result["blocking"] = observer(observed, _spec)
+    return result
 
 
-def sweep(data, spec, workers, timing_dir, output, *, mode="legacy", config=CONFIG):
+def sweep(data, spec, workers, timing_dir, output, *, mode="legacy", config=CONFIG,
+          observer=None, sampling=None):
     if workers < 1:
         raise ValueError("workers must be positive")
     if len(ROUTES) != 8 or len(ENGINES) != 10:
@@ -130,23 +141,26 @@ def sweep(data, spec, workers, timing_dir, output, *, mode="legacy", config=CONF
     keys = list(product(ROUTES, ENGINES, SEEDS))
     # Each worker keeps only the most recent paired draws. Schedule by seed.
     order = sorted(keys, key=lambda k: k[2])
+    evaluate = partial(trial, observer=observer)
     with tempfile.TemporaryDirectory() as folder:
         path = compile_kernel(folder)
         args = (path, data, spec, timing_dir, config)
         name = f"W2 {mode}"
         if workers == 1:
             init(*args)
-            results = dict(zip(order, progress(map(trial, order), len(order), name)))
+            results = dict(zip(order, progress(map(evaluate, order), len(order), name)))
         else:
             with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"),
                                      initializer=init, initargs=args) as pool:
-                results = dict(zip(order, progress(pool.map(trial, order), len(order), name)))
+                results = dict(zip(order, progress(pool.map(evaluate, order), len(order), name)))
     profile = dict(workload="W2", mode=mode, windows=[d.meta for d in data], source=source_info(spec),
-                   config=asdict(config), rate=1, length_routing=LENGTH_ROUTING,
+                   config=asdict(config), rate=1, length_routing=length_roles(config),
                    window_ms=spec.window_ms, warmup_ms=spec.warmup_ms, seeds=SEEDS,
                    traffic=ROUTES, batching=ENGINES, reference=mx.REFERENCE, control=mx.CONTROL,
                    **metadata, prefill_chunk=CHUNK, mixed_prefill_decode=False,
                    decode_simulated=False, runs=[results[k] for k in keys])
+    if sampling is not None:
+        profile["source"]["sampling"].update(sampling)
     output.mkdir(parents=True, exist_ok=True)
     tmp = output / "results.json.tmp"
     tmp.write_text(json.dumps(profile, separators=(',', ':'), allow_nan=False) + '\n', encoding="utf-8")
