@@ -3,7 +3,6 @@
 /data/
 /trace/
 /traces/
-/true-machine/
 workload/
 workloads/
 /w[12]/trace/*
