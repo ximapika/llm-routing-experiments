@@ -165,6 +165,7 @@ class Replay {
         e.tokens -= in[j].input;
         out[j].first = now;
         if (e.running()) ready.push_back(index);
+        else if (cfg.policy == PD) admission.emptied(index, now);
         return cfg.traffic == Balanced ? in[j].input - out[j].reused : 0;
     }
 
@@ -237,20 +238,28 @@ class Replay {
         double at = now;
         while (c < length) {
             int q = std::min(g.chunk, length - c);
-            Bracket query(g.q, g.nq, q), context(g.c, g.nc, c);
-            auto value = [&](const double *table) {
-                return query.interpolate([&](int qi) {
-                    return context.interpolate([&](int ci) { return table[qi * g.nc + ci]; });
-                });
-            };
             bool idle = at - e.last_end >= 500 && c == out[j].reused;
-            double ms = value(idle ? g.idle : g.prefill);
-            if (!(ms > 0 && std::isfinite(ms))) throw std::runtime_error("invalid chunk latency");
+            double ms = 0., device = 0.;
+            if (g.predict) {
+                if (g.predict(q, c, idle, &ms, &device) != 1)
+                    throw std::runtime_error("Frontier predictor failed");
+            } else {
+                Bracket query(g.q, g.nq, q), context(g.c, g.nc, c);
+                auto value = [&](const double *table) {
+                    return query.interpolate([&](int qi) {
+                        return context.interpolate([&](int ci) { return table[qi * g.nc + ci]; });
+                    });
+                };
+                ms = value(idle ? g.idle : g.prefill);
+                device = value(idle ? g.device_idle : g.device_prefill);
+            }
+            if (!(ms > 0 && std::isfinite(ms) && device >= 0 && device <= ms + 1e-8))
+                throw std::runtime_error("invalid chunk latency");
             double overlap = std::max(0., std::min(at + ms, cfg.stop) - std::max(at, cfg.start));
             if (overlap > 0) {
                 double work = g.linear * q + g.attention * (double(q) * c + q * (q + 1) / 2) +
                               (c + q == length ? g.logits : 0.);
-                usage.device += overlap / ms * value(idle ? g.device_idle : g.device_prefill);
+                usage.device += overlap / ms * device;
                 usage.flops += overlap / ms * work;
                 e.busy += overlap;
             }
@@ -324,7 +333,8 @@ extern "C" int replay(int count, const Input *inputs, Job *jobs, const Settings 
         for (int j = 0; j < count; ++j) {
             const auto &r = inputs[j];
             if (!(r.arrival >= 0 && r.arrival < cfg->stop) || (j && r.arrival < inputs[j - 1].arrival) ||
-                r.input <= 0 || r.input > grid->c[grid->nc - 1] || offsets[j + 1] < offsets[j] ||
+                r.input <= 0 || (!grid->predict && r.input > grid->c[grid->nc - 1]) ||
+                offsets[j + 1] < offsets[j] ||
                 !(r.tie >= 0 && r.tie < 1) || !(r.service_draw >= 0 && r.service_draw < 1) ||
                 !(r.bucket_draw >= 0 && r.bucket_draw < 1))
                 throw std::invalid_argument("bad replay input");

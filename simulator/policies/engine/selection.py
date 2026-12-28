@@ -5,6 +5,7 @@ import math
 from random import Random
 
 from . import BUCKETED, CACHE, ISOLATED, LENGTH, MULTI, PD
+from .pd_prefill import PDPlacement
 from ..base import Load, PolicyConfig, draw
 
 
@@ -121,10 +122,17 @@ def _pd(loads, cfg, u):
                                         loads[i].prefill_tokens, i))
 
 
-def choose_bucket(policy, req, loads, cfg, u, state):
+def choose_bucket(policy, req, loads, cfg, u, state, *, now=None):
     if not loads or policy not in BUCKETED or req.input_tokens < 1:
         raise ValueError("a bucket policy and at least one engine are required")
     if policy == PD:
+        if cfg.revised and cfg.pd_budget:
+            if "pd" not in state:
+                # Standalone selector calls use the replay defaults. Service
+                # attaches the actual limits and the completion hooks.
+                state["pd"] = PDPlacement(len(loads), cfg, 32, 512_000)
+            return state["pd"].choose(req.input_tokens, loads, u,
+                                      req.arrival_ms if now is None else now)
         return _pd(loads, cfg, u)
     if policy in (CACHE, MULTI):
         return _cache_bucket(loads, cfg, u)

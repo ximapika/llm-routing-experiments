@@ -32,7 +32,9 @@ class Settings(ct.Structure):
                 + _fields(ct.c_double, "service_hit_weight prefill_bs_weight engine_hit_weight load_weight")
                 + _fields(ct.c_int, "top_k_buckets length_split")
                 + _fields(ct.c_double, "length_z length_a length_b length_c length_d extension_e extension_f")
-                + _fields(ct.c_int, "length_steal_after batch_queue_size dynamic_sorted"))
+                + _fields(ct.c_int, "length_steal_after batch_queue_size dynamic_sorted")
+                + _fields(ct.c_int, "pd_budget pd_score_token_ref pd_chunk_size pd_min_sample pd_max_sample")
+                + _fields(ct.c_double, "pd_slo_a pd_slo_b pd_sample_ratio"))
 
 
 class Usage(ct.Structure):
@@ -96,12 +98,16 @@ def replay(lib, grid, data, inputs, route, policy, spec, *, config, length_routi
                    vector(*p.weights), vector(*p.service_order) if p.service_order else None,
                    p.cache_hit_weight, p.prefill_bs_weight, p.prefix_match_weight, p.load_weight,
                    p.top_k_buckets or 0, split, *window, p.extension_e, p.extension_f,
-                   p.length_steal_after, p.batch_queue_size, p.dynamic_sorted)
+                   p.length_steal_after, p.batch_queue_size, p.dynamic_sorted,
+                   p.pd_budget, config.token_limit if p.pd_score_token_ref is None else p.pd_score_token_ref,
+                   p.pd_chunk_size, p.pd_min_sample, p.pd_max_sample, p.pd_slo_a, p.pd_slo_b, p.pd_sample_ratio)
     out = np.empty(n, dtype=JOB)
     stats, error = Usage(), ct.create_string_buffer(256)
     rc = lib.replay(n, inputs.ctypes.data, out.ctypes.data, cfg, grid, nseg,
                     data.indexes.ctypes.data, data.paths.ctypes.data, stats, error, len(error))
     if rc:
+        if getattr(grid, "failure", None) is not None:
+            raise grid.failure
         raise ValueError(error.value.decode())
     cached = out["reused"]
     new_tokens = data.lengths - cached

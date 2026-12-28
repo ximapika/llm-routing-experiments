@@ -16,14 +16,19 @@ class PoolOverflow(RuntimeError):
 
 @lru_cache(maxsize=1)
 def build():
-    """Compile into a private temporary directory. No binary is kept on disk."""
+    """Load a private temporary library, then unlink it (also works on NFS)."""
     if array("I").itemsize != 4:
         raise PoolOverflow("native page IDs require uint32")
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "pool.so"
+    # NFS may keep a mapped library under a hidden name until process exit.
+    # Avoid removing the directory containing that still-open file.
+    fd, path = tempfile.mkstemp(suffix=".so", prefix="llmr-pool-")
+    os.close(fd)
+    try:
         subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-O3", "-fPIC", "-shared",
                         str(Path(__file__).with_suffix(".cpp")), "-o", str(path)], check=True)
         lib = ct.CDLL(str(path))
+    finally:
+        Path(path).unlink(missing_ok=True)
     ptr = ct.c_void_p
     lib.pool_new.argtypes = [ct.c_uint32]
     lib.pool_new.restype = ptr

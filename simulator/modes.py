@@ -19,12 +19,15 @@ def add_options(parser):
     parser.add_argument("--extension-e", type=float, default=100.)
     parser.add_argument("--extension-f", type=float, default=100.)
     parser.add_argument("--length-steal-after", type=int, default=0)
+    parser.add_argument("--legacy-pd", dest="pd_budget", action="store_false",
+                        help="Use the original load-only PD selector in revised experiments")
 
 
 def scenarios(args, base):
     modes = MODES if args.mode == "all" else (args.mode,)
     options = {k: getattr(args, k) for k in ("report_ms", "report_delay_ms", "prefix_ttl_ms",
-               "dynamic_sorted", "batch_queue_size", "extension_e", "extension_f", "length_steal_after")}
+               "dynamic_sorted", "batch_queue_size", "extension_e", "extension_f", "length_steal_after",
+               "pd_budget")}
     for name in ("service_order", "length_window"):
         value = getattr(args, name)
         options[name] = tuple(value) if value is not None else None

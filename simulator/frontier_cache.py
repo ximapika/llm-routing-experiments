@@ -122,7 +122,10 @@ class CacheEngine(Engine):
         count["prefill_chunks"] += 1
         count["new_tokens"] += q
         if b:
-            cost, self.mixed_device_ms = model.mixed_ms(*self.chunk)
+            if hasattr(model, "predict_step"):
+                cost, self.mixed_device_ms = model.predict_step(q, c, contexts)
+            else:
+                cost, self.mixed_device_ms = model.mixed_ms(*self.chunk)
             count["mixed_steps"] += 1
             count["decode_steps"] += 1
             count["decode_tokens"] += b

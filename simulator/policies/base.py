@@ -47,6 +47,16 @@ class PolicyConfig:
     length_steal_after: int = 0
     batch_queue_size: int = 10
     dynamic_sorted: bool = False
+    # PrePdPrefillScheduler defaults. The estimator's chunk is independent
+    # of the physical prefill step size used by the timing model.
+    pd_budget: bool = True
+    pd_score_token_ref: int | None = None
+    pd_chunk_size: int = 4096
+    pd_slo_a: float = 2.
+    pd_slo_b: float = 2.
+    pd_sample_ratio: float = .1
+    pd_min_sample: int = 3
+    pd_max_sample: int = 16
 
     def __post_init__(self):
         if len(self.weights) < 2 or any(not math.isfinite(w) or w <= 0 for w in self.weights):
@@ -69,6 +79,12 @@ class PolicyConfig:
                 raise ValueError("invalid length window (Z, A, B, C, D)")
         if self.batch_queue_size <= 0 or self.length_steal_after < 0:
             raise ValueError("invalid queue size or length stealing threshold")
+        if not all(math.isfinite(x) for x in (self.pd_slo_a, self.pd_slo_b, self.pd_sample_ratio)):
+            raise ValueError("PD estimator and sampling parameters must be finite")
+        for v in (self.pd_chunk_size, self.pd_min_sample, self.pd_max_sample,
+                  self.pd_score_token_ref if self.pd_score_token_ref is not None else 0):
+            if not isinstance(v, int) or not -(2**31) <= v < 2**31:
+                raise ValueError("PD integer settings must fit a Java int")
 
 
 @dataclass(frozen=True)

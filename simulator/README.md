@@ -1,6 +1,8 @@
 # 模拟器
 
-每个请求先由服务路由选定一个 service，再由服务内的调度器决定进入哪个队列、何时分配给哪个 engine。W1 同时模拟 prefill 和 decode，W2 只模拟 prefill。两者共用策略名称、单引擎计时表和缓存容量设置。
+每个请求先由服务路由选定一个 service，再由服务内的调度器决定进入哪个队列、何时分配给哪个 engine。W1 同时模拟 prefill 和 decode，W2 只模拟 prefill。两者共用策略名称、单引擎计时接口和缓存容量设置。
+
+H20 新实验用 `frontier.native.NativeTiming` 按调度步直接预测。纯 Decode 用 CUDA Graph，含 Prefill 的步骤走 eager。整套 96 卡模拟和拟合入口在工作区的 `outputs/h20-pressure-20261228/native/replay.sh`。项目早期命令仍支持归档表，复现新结果请使用上述入口。
 
 ## 策略入口
 
@@ -48,6 +50,18 @@ W1、W2 共用[配置入口](modes.py)。`--mode legacy` 保留原实验，`--mo
 | Isolated、Sticky | `--batch-queue-size` 默认 10。Isolated 在当前类别积压达到队列容量的四分之一向下取整且低于容量时，以 30 秒冷却期调整长请求占比，必要时重分等待请求。每类至少一个引擎。Sticky 按容量的 90% 向下取整确定全局窃取阈值，相邻桶还要满足原窃取阈值。 |
 | TPS | W1 将同一服务的引擎视为一个调度实例，按活动请求汇总速率，先考虑 200 ms 退避，再检查实例和本地容量。W2 缺少 decode，延续 Dynamic 回退。 |
 | Dynamic | 默认仍为 FIFO。可用 `--dynamic-sorted` 打开按剩余 token 预算筛选、按长度排序抽取的近似路径，未建模按长短比例抽取。 |
+| PD | 健康实例均参与服务。按运行数、Prefill 并发和 token 水位过滤，再按长短预算判断可行性、抽样择优和预测写回。修订模式可用 `--legacy-pd` 单独复现原来的 PD 选址。 |
+
+### PD-Prefill 的长度预算
+
+[Python 选址](policies/engine/pd_prefill.py)和 [C++ 选址](policies/engine/selector.h)对齐 `PrePdPrefillScheduler` 的常规服务分支。每个服务独立维护各引擎的预算，所有实例均为 SERVING。无备用实例、排空、扩缩容或故障切换。W1 和 W2 仍按各自的引擎执行模型回放。
+
+1. 先排除已达运行数、Prefill 请求数或 Prefill token 上限的实例。全部超限时只保留三项之和最小的所有实例。选址后仍执行原有准入检查。
+2. 对完整输入长度 `x`，满足 `x <= len1` 或 `x >= len2` 即可行。若有可行实例，从中无放回抽取约 10%，最少 3 台、最多 16 台，以候选数为上限。取 `ref - min(len1, ref) + min(len2, ref)` 最低者。参考长度默认取当前引擎 token 限制，至少为 1。同分时依次比较 Prefill 数、运行数、Prefill token 和实例编号。无可行实例时按离最近边界的距离、再按上述规则比较全部过载过滤后的候选。
+3. 按 `PrefillBudgetEstimator.predictAfterInsert` 写回初始目标的预测预算。使用完整输入，不扣缓存。默认预测块为 4,096 token，SLO 系数 a、b 都为 2，独立于 Frontier 计算块。阈值、抽样及预测参数见 [PolicyConfig](policies/base.py)。抽样保留按请求配对的随机流，未复刻 Java 全局随机数序列。
+4. 参照 `PdPrefillScheduler`，初始本地预算为 `(Integer.MAX_VALUE, 0)`。实际执行引擎的最后一个 Prefill 完成后，标记本地预算清空，在下一次 100 ms 刷新覆盖预测。每 15 秒续租重新发布本地预算。计时以回放开始为零，同刻定时器先于完成事件和到达。写回采用零通信延迟，等待队列保留事件驱动 FIFO 和统一准入规则。
+
+现有 trace 不包含后端 `capacity_len1/2` 控制帧。两条回放路径均运行无帧逻辑，不合成 EDF 报告。Python 的 `Capacity.report` 还可接收完整或单字段上报，按 2 秒检查、15 秒过期恢复。当前实现只对齐上述选址与预算规则，不模拟 Redis 竞争、gRPC 拉取轮询或控制帧网络延迟。
 
 W2 的修订模式从 Python 向原生内核传递服务权重、引擎命中与负载系数、长度窗口及 Top-K 参数。W1 的 Length 服务分工仍为两短一长，W2 为一短八长。Multi 仍复用单阶段 Cache，PD 只做选址，Stage 仅保留 W1 的简化批处理。排名继续排除这些简化项以及原实验中的回退项。
 
@@ -59,6 +73,6 @@ W2 的修订模式从 Python 向原生内核传递服务权重、引擎命中与
 | [frontier_cache.py](frontier_cache.py) 和 [page_pool.py](page_pool.py) | W1 混合组批和引擎本地 KV 页，支持 Python 与 C++ 页池 |
 | [prefill/replay.py](prefill/replay.py) 和 [prefill/kernel.cpp](prefill/kernel.cpp) | W2 的 Python 调用接口、原生事件循环和前缀缓存 |
 | [policies/base.py](policies/base.py) 和 [constants.py](constants.py) | 负载快照、策略权重、分块大小与每个引擎的 KV 预算 |
-| [frontier/](frontier/README.md) 和 [efficiency.py](efficiency.py) | CPU 拟合及计时表插值，估算设备忙时和 MFU |
+| [frontier/](frontier/README.md) 和 [efficiency.py](efficiency.py) | 由原生预测器或存档计时表返回整步与设备时长，估算设备忙时和 MFU |
 
 模拟器不依赖具体日志格式。解析数据和启动实验请看 [W1](../w1/README.md) 与 [W2](../w2/README.md)。在仓库根目录执行 `python -m tools.demo --run` 可用合成输入检查两套回放。

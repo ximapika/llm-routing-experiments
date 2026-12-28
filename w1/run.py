@@ -17,8 +17,9 @@ from simulator import page_pool
 from simulator.policies.engine import TPS
 from simulator.constants import CHUNK, PAGE
 from simulator.frontier_cache import CacheReplay
+from simulator.frontier.native import make_clock
 from simulator.frontier.time import DEFAULT_TIMING_DIR, FrontierTime, timing_metadata
-from simulator.efficiency import Meter, DENSE_TFLOPS
+from simulator.efficiency import Meter, dense_peak
 from simulator.policies.engine.tps import TPSReplay
 from simulator.matrix import ROUTES, ENGINES, SEEDS, CONFIG, REFERENCE, CONTROL
 from simulator.modes import add_options, scenarios, progress
@@ -50,7 +51,7 @@ def _metrics(samples, counts, seconds, quantiles):
 def run_window(rows, meta, traffic, batching, seed, native, *, timing_dir=None, warmup_ms=WARM,
                config=CONFIG):
     cls = TPSReplay if batching == TPS else CacheReplay
-    sim = cls(config, traffic, batching, seed, model=FrontierTime(timing_dir))
+    sim = cls(config, traffic, batching, seed, model=make_clock(timing_dir))
     meter = Meter(sim.model)
     sim.model.observe_launch = meter
     engines = [e for s in sim.services for e in s.engines]
@@ -149,7 +150,8 @@ def sweep(data, warmup_ms, workers, timing_dir, output, native=True, *, mode="le
                    window_ms=windows[0]["end_ms"] - windows[0]["start_ms"],
                    warmup_ms=warmup_ms, seeds=SEEDS, traffic=ROUTES, batching=ENGINES,
                    reference=REFERENCE, control=CONTROL, **metadata, prefill_chunk=CHUNK,
-                   mixed_prefill_decode=True, decode_simulated=True, dense_tflops=DENSE_TFLOPS,
+                   mixed_prefill_decode=True, decode_simulated=True,
+                   dense_tflops=dense_peak(FrontierTime(timing_dir).grid),
                    utilization_source="model estimates, no hardware telemetry", runs=runs)
     output.mkdir(parents=True, exist_ok=True)
     tmp = output / "results.json.tmp"

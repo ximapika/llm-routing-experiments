@@ -37,12 +37,15 @@ struct Settings {
     int top_k_buckets, length_split;
     double length_z, length_a, length_b, length_c, length_d, extension_e, extension_f;
     int length_steal_after, batch_queue_size, dynamic_sorted;
+    int pd_budget, pd_score_token_ref, pd_chunk_size, pd_min_sample, pd_max_sample;
+    double pd_slo_a, pd_slo_b, pd_sample_ratio;
 };
 struct Grid {
     int nq, nc, nk, chunk, page;
     double linear, attention, logits;
     const int *q, *c, *kv;
     const double *prefill, *idle, *device_prefill, *device_idle, *step, *device_step;
+    int (*predict)(int q, int c, int idle, double *wall, double *device);
 };
 
 struct Usage {

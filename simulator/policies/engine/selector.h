@@ -3,6 +3,7 @@
 // Choose the initial queue for a request within a selected service.
 #include "../../prefill/types.h"
 #include "../lottery.h"
+#include "pd_budget.h"
 #include <algorithm>
 #include <climits>
 #include <cmath>
@@ -20,6 +21,8 @@ struct EngineSelector {
     static constexpr double engine_hit_weight = 20.;
     std::vector<int> ids;
     std::vector<double> score, centers, affinity, weights;
+    std::vector<PDBudget> pd_budgets;
+    std::vector<int> pd_positions;
 
     static bool needs_cache(int policy) { return policy == Cache || policy == Multi; }
 
@@ -33,31 +36,60 @@ struct EngineSelector {
         return bucket < cap ? bucket / (width + 1) : extra + (bucket - cap) / width;
     }
 
-    int pd(const Engine *e, const Settings &cfg, double draw) {
-        int n = cfg.engines, low = INT_MAX;
+    int pd(const Engine *e, const Settings &cfg, const Input &r, int service) {
+        const int n = cfg.engines;
+        PDBudget *budget = nullptr;
+        if (cfg.revised && cfg.pd_budget) {
+            if (pd_budgets.empty()) pd_budgets.resize(n * std::max(1, cfg.services));
+            budget = pd_budgets.data() + service * n;
+        }
+        int64_t low = INT64_MAX;
         auto penalty = [&](int i) {
-            return e[i].running() + int(e[i].prefills.size()) + e[i].prefill_tokens;
+            return int64_t(e[i].running()) + int(e[i].prefills.size()) + e[i].prefill_tokens;
         };
         for (int i = 0; i < n; i++) {
-            if (int(e[i].prefills.size()) < cfg.max_prefills && e[i].prefill_tokens < cfg.prefill_tokens)
+            if (budget) budget[i].advance(r.arrival);
+            if ((!budget || cfg.max_requests <= 0 || e[i].running() < cfg.max_requests) &&
+                ((budget && cfg.max_prefills <= 0) || int(e[i].prefills.size()) < cfg.max_prefills) &&
+                ((budget && cfg.prefill_tokens <= 0) || e[i].prefill_tokens < cfg.prefill_tokens))
                 ids.push_back(i);
             low = std::min(low, penalty(i));
         }
         if (ids.empty())
             for (int i = 0; i < n; ++i)
                 if (penalty(i) == low) ids.push_back(i);
-        int size = int(ids.size()), k = std::min(size, std::clamp(int(std::ceil(size * .1)), 3, 16));
-        int positions[16];
-        if (size > k && (!pd_draw || !pd_draw(draw, size, k, positions)))
-            throw std::runtime_error("failed to sample PD positions");
+
+        // All instances are serving. With no feasible interval the Java
+        // fallback compares every candidate, without sampling.
+        bool fallback = false;
+        if (budget) {
+            auto feasible = [&](int i) { return budget[i].feasible(r.input); };
+            fallback = std::none_of(ids.begin(), ids.end(), feasible);
+            if (!fallback)
+                ids.erase(std::remove_if(ids.begin(), ids.end(), [&](int i) { return !feasible(i); }),
+                          ids.end());
+        }
+        const int size = int(ids.size());
+        const int lower = budget ? std::max(1, cfg.pd_min_sample) : 3;
+        const int upper = budget ? std::max(lower, cfg.pd_max_sample) : 16;
+        const double ratio = budget ? cfg.pd_sample_ratio : .1;
+        const int k = fallback ? size : std::min(size, std::clamp(PDBudget::ceil_int(size * ratio), lower, upper));
+        if (size > k) {
+            pd_positions.resize(k);
+            if (!pd_draw || !pd_draw(r.bucket_draw, size, k, pd_positions.data()))
+                throw std::runtime_error("failed to sample PD positions");
+        }
         auto rank = [&](int i) {
-            return std::make_tuple(e[i].prefills.size(), e[i].running(), e[i].prefill_tokens, i);
+            return std::make_tuple(fallback ? budget[i].penalty(r.input) : 0,
+                                   budget ? budget[i].score(cfg.pd_score_token_ref) : 0,
+                                   e[i].prefills.size(), e[i].running(), e[i].prefill_tokens, i);
         };
         int best = -1;
         for (int j = 0; j < k; ++j) {
-            int i = ids[k < size ? positions[j] : j];
+            int i = ids[k < size ? pd_positions[j] : j];
             if (best < 0 || rank(i) < rank(best)) best = i;
         }
+        if (budget) budget[best].insert(r, cfg);
         return best;
     }
 
@@ -136,7 +168,7 @@ struct EngineSelector {
     }
 
     int bucket(const Input &r, const Settings &cfg, const Engine *e, const Queue *q, Usage &usage,
-               int long_count) {
+               int long_count, int service = 0) {
         const int p = cfg.policy, n = cfg.engines;
         if (p == Sticky || p == Isolated) {
             ++usage.random_bucket;
@@ -145,7 +177,7 @@ struct EngineSelector {
             return isolated_owner(r, cfg, long_count);
         }
         ids.clear();
-        if (p == PD) return pd(e, cfg, r.bucket_draw);
+        if (p == PD) return pd(e, cfg, r, service);
         score.resize(n);
         if (p == Length)
             length_scores(e, q, r.input, cfg);

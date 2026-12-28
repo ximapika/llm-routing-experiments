@@ -14,6 +14,7 @@ from .observations import Observations
 from .policies import engine as engine_policy, service as service_policy
 from .policies.base import PolicyConfig
 from .policies.engine import admission
+from .policies.engine.pd_prefill import PDPlacement
 from .policies.engine.selection import choose_bucket
 from .policies.service.routing import observe_prefill
 
@@ -62,6 +63,7 @@ class Engine:
         self.busy = False
         self.busy_in_window = 0.0
         self.service_meter = self.reports = None
+        self.pd_capacity = None
 
     @property
     def running(self):
@@ -81,6 +83,8 @@ class Engine:
         self.busy = False
         if steps == 0:
             job = self.prefills.popleft()
+            if not self.prefills and self.pd_capacity is not None:
+                self.pd_capacity.empty(now)
             if self.service_meter:
                 self.service_meter.change(now, job, -1)
             self.prefill_tokens -= job.req.input_tokens
@@ -119,13 +123,19 @@ class Service:
         self.cfg, self.batching, self.seed = cfg, batching, seed
         self.engines = [self.engine_class(cfg) for _ in range(cfg.engines_per_service)]
         self.state = {}
+        if batching == engine_policy.PD and cfg.policy.revised and cfg.policy.pd_budget:
+            pd = PDPlacement(len(self.engines), cfg.policy, cfg.request_limit, cfg.token_limit)
+            self.state["pd"] = pd
+            for engine, capacity in zip(self.engines, pd.capacities):
+                engine.pd_capacity = capacity
         self.bucketed = batching in engine_policy.BUCKETED
         self.queues = [deque() for _ in self.engines] if self.bucketed else [deque()]
 
     def enqueue(self, job, loads, observations):
         if self.bucketed:
             u = uniform(self.seed, job.req, "bucket")
-            job.bucket = choose_bucket(self.batching, job.req, loads, self.cfg.policy, u, self.state)
+            job.bucket = choose_bucket(self.batching, job.req, loads, self.cfg.policy, u, self.state,
+                                       now=job.arrival)
             observations.selected(job, loads)
         self.queues[job.bucket or 0].append(job)
 

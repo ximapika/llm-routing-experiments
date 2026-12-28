@@ -8,6 +8,13 @@ from .frontier.time import DEVICE, FrontierTime, load_table
 
 # H200 SXM BF16 dense peak. The advertised 1,979 TFLOP/s uses 2:4 sparsity.
 DENSE_TFLOPS = 1979 / 2
+
+
+def dense_peak(grid):
+    """Per-rank dense BF16 throughput, independent of the simulated KV budget."""
+    return 148.0 if grid["gpu"] == "H20" else DENSE_TFLOPS
+
+
 # Qwen3-235B-A22B model-wide useful operations,
 # including top-8 experts, router, projections and causal attention.
 LAYERS, HIDDEN, QUERY, KV, HEAD, EXPERTS, TOPK, MOE, VOCAB = 94, 4096, 64, 4, 128, 128, 8, 1536, 151936
@@ -23,6 +30,10 @@ def prefill_flops(q, c, last):
 class Meter:
     """Account only work overlapping the measurement window. Never change execution."""
     def __init__(self, model):
+        if hasattr(model, "predict_step"):
+            self.model = model
+            self.device_ms = self.flops = 0.0
+            return
         data = load_table(model.timing_dir / DEVICE)
         self.prefill = data["prefill"]
         self.model = model
@@ -44,6 +55,21 @@ class Meter:
 
     def __call__(self, engine, now, steps, cost, start, stop):
         if now >= stop or now+cost <= start:
+            return
+        if hasattr(self.model, "predict_step"):
+            wall, device = self.model.last_step
+            if wall != cost or steps not in (0, 1):
+                raise ValueError("Expected a single matching native Frontier step")
+            if steps:
+                batch = len(engine.decoders)
+                total = sum(j.req.input_tokens+j.generated-1 for j in engine.decoders)
+                work = 0
+            else:
+                q, c, batch, total = engine.chunk
+                work = prefill_flops(q, c, engine.prefill_final)
+            ratio = (min(now+cost, stop)-max(now, start))/cost
+            self.device_ms += ratio*device
+            self.flops += ratio*(work + (LINEAR+LOGITS)*batch + ATTN*(total+batch))
             return
         if not steps:
             q, c, batch, total = engine.chunk
@@ -87,7 +113,7 @@ class Meter:
     def results(self, engines, duration_ms):
         wall = engines * duration_ms
         active = 100*self.device_ms/wall
-        mfu = 100*self.flops/(wall*TP*DENSE_TFLOPS*1e9)
+        mfu = 100*self.flops/(wall*TP*dense_peak(self.model.grid)*1e9)
         if not (0 <= active <= 100.00001 and 0 <= mfu <= 100):
             raise ValueError("device estimate outside physical range")
         return dict(gpu_util_pct=active, mfu_pct=mfu)

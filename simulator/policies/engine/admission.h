@@ -144,11 +144,15 @@ public:
     const Queue *snapshot() const { return queues.data(); }
     bool due(int service, double now) const { return deadline[service] <= now; }
 
+    void emptied(int index, double now) {
+        if (!selector.pd_budgets.empty()) selector.pd_budgets[index].emptied(now);
+    }
+
     void enqueue(int s, int j, double now, const Engine *view) {
         int bucket = -1;
         if (bucketed) {
             if (cfg.revised && cfg.policy == Isolated) adjust_isolation(s, j, now);
-            bucket = selector.bucket(in[j], cfg, view + s * n, queues.data() + s * n, usage, long_count(s));
+            bucket = selector.bucket(in[j], cfg, view + s * n, queues.data() + s * n, usage, long_count(s), s);
             if (bucket < 0 || bucket >= n) throw std::runtime_error("invalid engine bucket");
         }
         out[j] = {-1, -1, -1, s, -1, bucket, 0};
