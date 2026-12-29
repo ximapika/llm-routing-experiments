@@ -19,6 +19,48 @@ def rows(path):
 
 
 class A100ResultsTests(unittest.TestCase):
+    def test_w1_kv80_full_matrix(self):
+        base = RESULTS / "single-window"
+        src = base / "w1-kv80"
+        data = json.loads((src / "metrics.json").read_bytes())
+        self.assertEqual((data["rate"], data["sample_fraction"], data["candidates"]), (1, .8, 16))
+        self.assertEqual((data["window_ms"], data["warmup_ms"]), (1200000, 120000))
+        self.assertTrue(data["multi_prefill"])
+        self.assertFalse(data["interpolation"])
+        self.assertEqual(data["seeds"], [f"{i}/{seed}" for i in range(10) for seed in SEEDS])
+        self.assertEqual(len(data["runs"]), 8800)
+        for sample in data["samples"]:
+            self.assertEqual((sample["requests"], sample["warmup"], sample["scored"]), (4846, 486, 4360))
+        for run in data["runs"]:
+            self.assertEqual(run["windows_above_gpu"], int(run["peak_pinned_tokens"] > 322816))
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / "w1-kv80"
+            out.mkdir()
+            (out.parent / "w1").mkdir()
+            shutil.copyfile(base / "w1/metrics.json", out.parent / "w1/metrics.json")
+            for file in ("metrics.json", "report.md"):
+                shutil.copyfile(src / file, out / file)
+            write_tables(out, "W1")
+            for file in ("summary.csv", "matrices.csv", "report.md", "by_sample.csv", "sampling.csv", "vs_rate.csv"):
+                self.assertEqual((out / file).read_bytes(), (src / file).read_bytes(), file)
+        summary = rows(src / "summary.csv")
+        self.assertEqual(len(summary), 88)
+        self.assertEqual(len(rows(src / "by_sample.csv")), 880)
+        self.assertEqual(len(rows(src / "vs_rate.csv")), 88)
+        points = coordinates(read_results(src / "metrics.json", "W1"))
+        self.assertEqual(len(points), 56)
+        plot_rows = rows(src / "latency_p90.csv")
+        self.assertEqual({(r["routing"], r["engine"]): (float(r["ttft_p90_s"]), float(r["tpot_p90_ms_per_token"]))
+                          for r in plot_rows}, points)
+        self.assertEqual({(r["routing"], r["engine"]) for r in plot_rows if r["pareto"] == "True"}, pareto(points))
+        pilot = {r["routing"]: r for r in rows(base / "w1/sampling_check.csv")
+                 if r["method"] == "sampled" and r["sample"] == "all"}
+        for route, ref in pilot.items():
+            r = next(r for r in summary if (r["routing"], r["engine"]) == (route, "Cache"))
+            self.assertEqual(r["windows_above_gpu"], ref["over_gpu"])
+            for field in ("ttft_p90_ms", "tpot_p90_ms", "kv_reuse_pct", "peak_pinned_tokens"):
+                self.assertEqual(r[field], ref[field])
+
     def test_single_window(self):
         for name, trials, total, scored, rate in (("W1", 880, 6057, 5449, .8),
                                                    ("W2", 8000, 3403, 3044, 1)):

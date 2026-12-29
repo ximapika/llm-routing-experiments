@@ -1,0 +1,7 @@
+﻿start_offset_s,minutes,metric,cache_lower,balanced_lower,ties,cache_minus_balanced
+0,20,ttft_p90_ms,57,42,1,-24.414665337211336
+0,20,tpot_p90_ms,86,14,0,-2.281855206018565
+0,15,ttft_p90_ms,40,60,0,24.8191278405911
+0,15,tpot_p90_ms,78,22,0,-1.7902943650620091
+300,15,ttft_p90_ms,57,43,0,-31.57107374765823
+300,15,tpot_p90_ms,83,17,0,-2.136023280219636

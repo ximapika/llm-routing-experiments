@@ -13,7 +13,7 @@ W1 和 W2 可通过 [多请求 Prefill 组批](simulator/README.md#多请求-pre
 
 ## A100 原生模拟结果
 
-[单窗口重测总览](results/a100/single-window/README.md) · [W1 0.8× 及前缀抽样对照](results/a100/single-window/w1/report.md) · [W2 固定 1/41 样本](results/a100/single-window/w2/report.md)
+[单窗口重测总览](results/a100/single-window/README.md) · [W1 80% 前缀抽样全矩阵](results/a100/single-window/w1-kv80/report.md) · [W1 DRAM 容量对比](results/a100/single-window/w1-kv80-dram/report.md) · [W1 512 GiB 短窗对比](results/a100/single-window/w1-kv80-15min/report.md) · [W1 0.8× 缩放](results/a100/single-window/w1/report.md) · [W2 固定 1/41 样本](results/a100/single-window/w2/report.md)
 
 W1 可以用 `--sample-fraction 0.8` [按 KV 前缀抽取 80% 的请求](w1/README.md#按-kv-前缀分组抽样)，保留原始到达时间。`--rate 0.8` 则保留所有请求并拉长到达间隔。两个参数互斥。
 
