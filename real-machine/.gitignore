@@ -1,0 +1,9 @@
+# Publish only source and reviewed reports; keep run data and local configuration private.
+/*
+!/.gitignore
+!/[a-z]*.py
+!/[a-z]*.sh
+!/gpu-requirements.lock
+!/README.md
+!/RESULTS.md
+!/calibration.svg

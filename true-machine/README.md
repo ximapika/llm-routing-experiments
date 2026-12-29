@@ -1,4 +1,36 @@
-# H20 真机双层调度验证
+# A100 真机双层调度验证
+
+正式 W1 入口为 [w1_controller.py](w1_controller.py) 和 [w1_node.sh](w1_node.sh)。一次启动 12 个持久 TP8 引擎，按 [配对模拟表](../../outputs/a100-w1-kv80-15min-20261229-samples/seed7_all56.csv) 选择样本 5、调度种子 7 的 56 组可比策略。顺序见 `w1_controller.order()`。每组只实测一次。控制器使用 E3 的 3 × 4 拓扑、32 槽和 322,816 token 准入阈值，物理容量由 vLLM 启动后报告。每台独立使用 8 × 64 GiB 主机 KV，控制器的 GPU 加主机缓存预算为 1,750,656 tokens，GPU 页长 16，LMCache 只保留完整的 256-token 块。GPU 和主机缓存可能有重叠。
+
+### 运行准备
+
+使用私网和共享目录。将本仓库放在工作目录的 `src15/`，模型和 A100 环境的路径在 [w1_node.sh](w1_node.sh) 中设置。使用原 A100 的 Python 3.11、vLLM 0.10.2、torch 2.8.0+cu128、FlashInfer 0.3.1。保留原环境，另将 LMCache 0.3.7 安装到工作目录的 `connector/`，缺少的运行依赖放到 `deps/`。本次额外依赖为 aiofile 3.14.0、aiofiles 25.1.0、caio 1.0.1、awscrt 0.38.3、cufile-python 0.2.0、nvtx 0.2.17、redis 8.2.1、sortedcontainers 2.4.0 和 setuptools_scm 8.3.1。启动前确保单机有足够可锁定内存。该集成限定上述版本，使用 [W1LocalConnector](w1_connector.py) 统一 Python 3.11 下缺省元数据的哈希输入。启动探针要求清理 GPU 后确实可从主机恢复 8,192 tokens。
+
+[w1_input.py](w1_input.py) 读取连续单窗口匿名包 `w1.json`、`w1.npz` 和 `keep.npy`。三者来自服务器 A100 目录的 `single-window-20261229/kv1/`。对原始 20 分钟的 6,057 条请求统一建前缀索引，按 80% 共享前缀分组抽样掩码 `keep[5]` 取样。之后截取原始区间 [300, 1200) 秒，减去 300 秒作为本次时间原点。保留 3,585 条请求的原始间隔、页路径和三阶段抽签。每台计时前将完整页展开为确定的 16 个 token，尾页独立生成。未选请求不发送，不预先写 KV。输入保留原始长度与共享关系，未还原业务文本。
+
+工作目录的 `outputs/a100-w1-kv80-15min-20261229-samples/` 应包含模拟归档的 `seed7_all56.csv` 和 `result.json.gz`。在工作目录中创建一个新任务目录 `jobs/任务名`，权限 0700。在首节点运行 `bash src15/true-machine/w1_node.sh 任务名 control --host 私网IP`，另在每台节点运行 `bash src15/true-machine/w1_node.sh 任务名 序号`，序号为 0 到 11，连续四台构成一个服务。长任务通过作业系统或 nohup 托管。控制器等待所有探针通过并核对设备后自动执行。可在任务目录放置 `pause` 使下一窗等待，移除后继续。放置 `finish` 可在窗口边界正常结束。控制器不因延迟偏差、等待或抢占退出。
+
+### 产物与计分
+
+工作目录的 `results15/策略名/w0.json` 保存单窗逐请求结果和 12 份重置回执，另存决策和逐步 JSONL，`progress.json` 约每 10 秒更新。每个策略以独占创建的 `.started` 文件防止重复发送。再次启动会跳过已经开始的窗口。中断的策略需标注为未完成。
+
+单窗原速回放 900 秒。前 120 秒预热，后 780 秒按计划到达时间选取 3,137 条请求跟踪至排空。分位数用最近秩，TPOT 排除单 token 输出，共 3,132 条。吞吐按计分期间完成量计算。真实 vLLM 自主组批，模拟开启多条 Prefill。该样本按模拟表现筛选，仅对照同样本、同种子的结果。
+
+```bash
+python3 -B src15/true-machine/w1_report.py results15 --watch-job jobs/任务名
+```
+
+报告生成 `results15/report.md` 和 `results15/summary.csv`。报告和缓存核查均可附加 `--watch-job jobs/任务名`，每个窗口完成后自动更新。在 cgroup v1 节点可另用 `python3 -B src15/true-machine/w1_health.py jobs/任务名 序号` 每 30 秒记录该容器的内存使用、OOM 计数和进程数。
+
+### 冷启动核查
+
+每个窗口在所有已准入请求完成、服务队列排空后结束。下一窗使用新的 Router，12 个引擎分别执行 `reset_prefix_cache()`，清空 GPU 前缀索引。LMCache 的 DRAM 池常驻，旧窗口的条目仍可能存在，依靠首 token 隔离和 LRU 淘汰。相同窗口内的 120 秒预热与正式计分共享缓存。
+
+从运行目录执行 `python3 -B src15/true-machine/w1_cache_audit.py "$W1_DATA" results15` 生成 `results15/cache_audit.csv`。核查每个策略的掩码、请求集合和 12 份重置回执。每次缓存命中都应能在同一窗口、同一引擎、已准入的其他请求中找到匹配前缀。同时准入的请求不能互相作为唯一来源。该检查可发现缺少来源的复用，无法证明每个可行的来源就是实际来源，也不检查 DRAM 物理擦除。
+
+## 历史 H20 小样本实验
+
+以下为旧版 H20 的测量记录与复现说明。复现该旧环境请使用历史提交 fc73c46。当前 worker 已切换到上述 A100 + LMCache 部署。
 
 [实测和模拟对照](RESULTS.md) · [调度适配](live_policy.py) · [vLLM 上报](vllm_steps.py) · [独立回放](simulate.py)
 

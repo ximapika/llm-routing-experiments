@@ -1,4 +1,4 @@
-"""Single-owner TP8 worker using the same synchronous V1 path as the H20 probes.
+"""Single-owner A100 TP8 worker with V1 and local CPU prefix reuse.
 
 Importing this module is safe without vLLM. Construct an Engine only in the
 server process under a __main__ guard. Each step runs one real scheduler
@@ -7,6 +7,7 @@ iteration. Payloads contain counters and request IDs only.
 from __future__ import annotations
 
 import hashlib
+from importlib.metadata import version
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,8 @@ import random
 from time import perf_counter_ns
 
 
-# Frozen from outputs/h20-pressure-20261228/profile/{holdout,yarn,dec_measure}.
+# Frozen from outputs/a100-frontier-20261228/capacity.json. The CPU connector
+# is an execution-time extension, kept separate from the measured engine args.
 FLAGS = dict(VLLM_USE_V1="1", VLLM_ENABLE_V1_MULTIPROCESSING="0",
              VLLM_WORKER_MULTIPROC_METHOD="spawn", VLLM_ATTENTION_BACKEND="FLASHINFER")
 CONFIG = dict(
@@ -30,6 +32,31 @@ CONFIG = dict(
                             cudagraph_capture_sizes=[1, 2, 4, 8, 16, 24, 32]),
 )
 
+TRANSFER = dict(kv_connector="W1LocalConnector", kv_connector_module_path="w1_connector", kv_role="kv_both",
+                kv_connector_extra_config=dict(skip_last_n_tokens=1, discard_partial_chunks=True))
+
+
+def host_config():
+    """LMCache 0.3.7 allocates a local CPU pool in each non-MLA TP worker."""
+    if not os.getenv("PYTHONHASHSEED", "").isdigit():
+        raise RuntimeError("Set a fixed PYTHONHASHSEED before starting the V1 processes")
+    if os.getenv("LMCACHE_CONFIG_FILE") or os.getenv("LMCACHE_REMOTE_URL"):
+        raise RuntimeError("Use local CPU LMCache settings from the environment only")
+    os.environ.setdefault("LMCACHE_USE_EXPERIMENTAL", "True")
+    os.environ.setdefault("LMCACHE_LOCAL_CPU", "True")
+    os.environ.setdefault("LMCACHE_CHUNK_SIZE", "256")
+    # TP8 defaults to 512 GiB per engine. Older 1 TiB launches set 128 explicitly.
+    os.environ.setdefault("LMCACHE_MAX_LOCAL_CPU_SIZE", "64")
+    os.environ["LMCACHE_SAVE_UNFULL_CHUNK"] = "False"
+    os.environ["LMCACHE_SAVE_DECODE_CACHE"] = "False"
+    os.environ["LMCACHE_ENABLE_ASYNC_LOADING"] = "False"
+    chunk = int(os.environ["LMCACHE_CHUNK_SIZE"])
+    size = float(os.environ["LMCACHE_MAX_LOCAL_CPU_SIZE"])
+    if (not 0 < size <= 128 or chunk <= 0 or 8192 % chunk or chunk % CONFIG["block_size"]
+            or os.environ["LMCACHE_LOCAL_CPU"].lower() not in ("true", "1")):
+        raise ValueError("Invalid TP8 CPU KV pool or chunk geometry")
+    return dict(chunk_tokens=chunk, gib_per_rank=size, gib_per_engine=size*CONFIG["tensor_parallel_size"])
+
 
 class Engine:
     def __init__(self, model: str):
@@ -37,9 +64,11 @@ class Engine:
             if os.getenv(key) != value:
                 raise RuntimeError(f"Worker requires {key}={value}")
 
+        host = host_config()
         import torch
         import vllm
         import flashinfer
+        from vllm.config import KVTransferConfig
         from vllm.engine.arg_utils import EngineArgs
         from vllm.sampling_params import RequestOutputKind, SamplingParams
         from vllm.v1.engine.core_client import InprocClient
@@ -48,8 +77,8 @@ class Engine:
         if vllm.__version__ != "0.10.2":
             raise RuntimeError(f"Requires vLLM 0.10.2, got {vllm.__version__}")
         devices = [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]
-        if devices != ["NVIDIA H20"] * 8:
-            raise RuntimeError(f"Requires eight H20 GPUs, got {devices}")
+        if devices != ["NVIDIA A100-SXM4-80GB"] * 8:
+            raise RuntimeError(f"Requires eight A100-SXM4-80GB GPUs, got {devices}")
         raw = (Path(model) / "config.json").read_bytes()
         spec = json.loads(raw)
         if (spec.get("num_hidden_layers"), spec.get("num_experts"),
@@ -58,7 +87,8 @@ class Engine:
         self._vocab = spec["vocab_size"]
         self._params = lambda n: SamplingParams(temperature=0., max_tokens=n, ignore_eos=True,
                                                 detokenize=False, output_kind=RequestOutputKind.DELTA)
-        args = EngineArgs(model=str(model), **json.loads(json.dumps(CONFIG)))
+        args = EngineArgs(model=str(model), kv_transfer_config=KVTransferConfig(**TRANSFER),
+                          **json.loads(json.dumps(CONFIG)))
         self._engine = LLMEngine.from_engine_args(args)
         try:
             client = self._engine.engine_core
@@ -67,10 +97,12 @@ class Engine:
             scheduler = client.engine_core.scheduler
             if (scheduler.max_model_len != CONFIG["max_model_len"]
                     or scheduler.block_size != CONFIG["block_size"]
-                    or not scheduler.cache_config.enable_prefix_caching):
+                    or not scheduler.cache_config.enable_prefix_caching
+                    or scheduler.connector is None):
                 raise RuntimeError("Unexpected KV geometry or context limit")
             self.info = dict(vllm=vllm.__version__, torch=str(torch.__version__),
                              flashinfer=flashinfer.__version__, gpus=devices, config=CONFIG,
+                             lmcache=version("lmcache"), host_kv=host, kv_transfer=TRANSFER,
                              model_config_sha256=hashlib.sha256(raw).hexdigest(),
                              gpu_kv_tokens=scheduler.cache_config.num_gpu_blocks * scheduler.block_size)
             self._bind(scheduler)
@@ -82,24 +114,59 @@ class Engine:
         self._scheduler = scheduler
         self._target = {}
         self._batch = None
+        self._resumed = set()
+        self._high_water = {}
+        self._match = None
+        if getattr(scheduler, "connector", None) is not None:
+            self._match = scheduler.connector.get_num_new_matched_tokens
+            scheduler.connector.get_num_new_matched_tokens = self._lookup
         self._original_schedule = scheduler.schedule
         # Only this scheduler instance is observed. Preserve the scheduler's
         # own output and capture metadata before finished requests are freed.
         scheduler.schedule = self._schedule
 
+    def _lookup(self, request, num_computed_tokens):
+        # LMCache 0.3.7 only loads KV for scheduled_new_reqs. V1 resumes
+        # preempted requests as cached_reqs with replacement block IDs.
+        # GPU-local prefix hits and V1 recomputation remain available.
+        if request.status.name == "PREEMPTED" or request.num_prompt_tokens <= 1:
+            return 0, False
+        return self._match(request, num_computed_tokens)
+
     def _schedule(self):
         if self._batch is not None:
             raise RuntimeError("Multiple scheduler calls in one synchronous step")
-        batch = self._original_schedule()
         requests = self._scheduler.requests
+        paused = {k for k, r in requests.items() if r.status.name == "PREEMPTED"}
+        batch = self._original_schedule()
         counts = dict(batch.num_scheduled_tokens)
+        preempted = [k for k, r in requests.items() if r.status.name == "PREEMPTED" and k not in paused]
+        self._resumed.update(preempted)
+        # Avoid using LMCache's stale pre-preemption slot mapping when a
+        # resumed request is saved. Never change V1's scheduled requests.
+        external = {}
+        meta = getattr(batch, "kv_connector_metadata", None)
+        if meta is not None:
+            if self._resumed:
+                meta.requests[:] = [r for r in meta.requests if r.req_id not in self._resumed]
+            for row in meta.requests:
+                spec = row.load_spec
+                if spec is not None and spec.can_load:
+                    external[row.req_id] = spec.lmcache_cached_tokens - spec.vllm_cached_tokens
         # V1 increments num_computed_tokens in _update_after_schedule().
         contexts = {k: requests[k].num_computed_tokens - n for k, n in counts.items()}
+        recomputed = {}
+        for k, n in counts.items():
+            previous = self._high_water.get(k, 0)
+            if contexts[k] < previous:
+                recomputed[k] = min(n, previous - contexts[k])
+            self._high_water[k] = max(previous, contexts[k] + n)
         self._batch = dict(
             scheduled=counts, contexts=contexts,
             prefill_ids=[k for k in counts if not requests[k].num_output_tokens],
             decode_ids=[k for k in counts if requests[k].num_output_tokens],
-            preempted=[k for k, r in requests.items() if r.status.name == "PREEMPTED"],
+            preempted=preempted, resumed=sorted(paused.intersection(counts)),
+            recomputed=recomputed, external=external,
         )
         return batch
 
@@ -146,8 +213,8 @@ class Engine:
         outputs = self._engine.step()
         step_ms = (perf_counter_ns() - start) / 1e6
         batch = self._batch
-        if batch is None or not batch["scheduled"]:
-            raise RuntimeError("Scheduler did not make progress")
+        if batch is None:
+            raise RuntimeError("V1 step bypassed scheduler observation")
         emitted, cached, finished = {}, {}, []
         for out in outputs:
             k = out.request_id
@@ -166,6 +233,8 @@ class Engine:
                 raise RuntimeError(f"Unexpected completion length for {k}")
             if out.finished:
                 del self._target[k]
+                self._resumed.discard(k)
+                self._high_water.pop(k, None)
                 finished.append(k)
         return dict(**batch, emitted=emitted, cached=cached, finished=finished,
                     step_ms=step_ms, **self.snapshot())
@@ -183,28 +252,37 @@ class Engine:
         rng = random.Random(2319)
         prompt = rng.choices(range(1000, 130000), k=8208)
         partial = prompt[:1024] + rng.choices(range(1000, 130000), k=17)
+        steps = []
+        def drain():
+            while self.active:
+                if len(steps) > 128:
+                    raise RuntimeError("No forward progress during V1 startup probe")
+                steps.append(self.step())
+
         self.add("cold", prompt, 2)
-        steps = [self.step() for _ in range(3)]
+        drain()
         self.add("repeat", prompt, 3)
         steps.append(self.step())
         self.add("shared", partial, 2)
-        steps += [self.step(), self.step()]
+        drain()
+        # Keep CPU KV, flush GPU pages, then require actual host retrieval.
+        self.reset()
+        self.add("host", prompt, 1)
+        drain()
         cached = {k: v for s in steps for k, v in s["cached"].items()}
         # V1 caps a complete prefix hit at prompt_length-1, rounded down
         # to a 16-token block, since the final logits must be recomputed.
-        if (cached != {"cold": 0, "repeat": 8192, "shared": 1024}
-                or steps[0]["scheduled"] != {"cold": 8192} or steps[0]["emitted"]
-                or steps[1]["contexts"] != {"cold": 8192}
-                or steps[4]["scheduled"] != {"repeat": 1, "shared": 17}
-                or steps[5]["scheduled"] != {"repeat": 1, "shared": 1}
-                or sum(sum(s["emitted"].values()) for s in steps) != 7
-                or self.active or any(s["preempted"] for s in steps)):
+        if (cached != {"cold": 0, "repeat": 8192, "shared": 1024, "host": 8192}
+                or sum(sum(s["emitted"].values()) for s in steps) != 8
+                or sum(s["external"].get("host", 0) for s in steps) != 8192):
             raise RuntimeError(f"Unexpected engine probe: {steps}")
         self.reset()
-        return dict(steps=steps, cached=cached, output_tokens=7)
+        return dict(steps=steps, cached=cached, output_tokens=8)
 
     def close(self):
         if self._engine is not None:
             self._scheduler.schedule = self._original_schedule
+            if self._match is not None:
+                self._scheduler.connector.get_num_new_matched_tokens = self._match
             self._engine.engine_core.shutdown()
             self._engine = None
