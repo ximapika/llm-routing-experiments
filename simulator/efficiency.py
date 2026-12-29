@@ -12,6 +12,8 @@ DENSE_TFLOPS = 1979 / 2
 
 def dense_peak(grid):
     """Per-rank dense BF16 throughput, independent of the simulated KV budget."""
+    if grid["gpu"] == "A100":
+        return 312.0  # SXM4 80 GB, BF16 without structured sparsity.
     return 148.0 if grid["gpu"] == "H20" else DENSE_TFLOPS
 
 

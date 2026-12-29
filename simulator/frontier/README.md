@@ -1,5 +1,11 @@
 # 单引擎计时
 
+## A100 原生预测
+
+[A100-SXM4-80GB 实测数据与拟合入口](profiles/a100/README.md)用于 [W1 0.8× 和 W2 1/41](../../results/a100/README.md)。数据包含算子、长上下文 attention、TP8 通信、CPU 开销和专家路由测量。纯 Decode 使用 CUDA Graph，包含 Prefill 的步骤使用 eager。每一步直接调用原生预测器，不生成整步计时表。
+
+从仓库根目录执行 `python -B simulator/frontier/profiles/a100/refit.py --verify` 可仅用标准库核对数据。需要重拟合时，使用固定版本的 Frontier 源码和本目录的依赖，按上述拟合入口操作。复用此配置时，在导入模拟器前设置 `LLM_ROUTING_HBM_MIB=81920` 和 `LLM_ROUTING_GPU_KV_TOKENS=322816`，并将 E3 的每引擎软准入阈值设为 322,816 tokens。以 `NativeTiming(predict, gpu="A100")` 接入时，MFU 按每卡 312 TFLOP/s 的稠密 BF16 峰值计算。
+
 ## H20 原生回放
 
 本轮 W1、W2、W3 在 h20-0 使用工作区 `outputs/h20-pressure-20261228/native/` 下的回放器。复现配置见该目录上一级的 `REPRODUCE.md`。先拟合冻结的 Frontier 预测器，再把 `NativeTiming(predict)` 传给模拟器。新入口不生成或读取整步计时网格。旧式命令仍用于复现历史结果。

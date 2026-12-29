@@ -1,0 +1,88 @@
+{
+  "frontier_commit": "6bf5e3412b0af26a3df3b78947fc60a70b3db8b2",
+  "gpu_kv_tokens": 322816,
+  "decoder": "FULL_DECODE_ONLY",
+  "interpolation": false,
+  "backend": "Frontier",
+  "scalar": true,
+  "capture_sizes": [
+    1,
+    2,
+    4,
+    8,
+    16,
+    24,
+    32
+  ],
+  "device_name": "NVIDIA A100-SXM4-80GB",
+  "frontier_python_sha256": "04a4ec767ceeca68bd11a45c102e34e6c8a0228857c40409f3e294da7e8d3425",
+  "fit_sources": {
+    "a100.py": "a563e5900f6eefac035061cb369bb02bd01c25efa39daf36df223dd7db4ba467",
+    "export_tp.py": "bc9601ee8fb5529af44552a4e37aff61e531070f2621ee848dbe4f60ce726629",
+    "sources.py": "6af339f351a53781e16f6e6fd2d384cfd81e424d8c7211a43470077f92d987ff",
+    "native_graph.py": "d80c33bc94890ac10adc76e4bd09d5c85a8ba175029dd2811a4eafcd6a3da373",
+    "native_attention.py": "e4277264fa8fce00c5b21c220c73f40c5c1781e31f636c0d2fc7199de235858f",
+    "routing.py": "f1cb5528cc0526bd4654de792978c545697e6d3ab3f73abb38d73d8373c13100"
+  },
+  "profiles": {
+    "atten": "2713c16ff446fa0459fbeca91844543b72fcb0306d7ee80c609d5eb0cd0d6300",
+    "linear_op": "b116de5e7b8fbc2b98d2928c12f3bf53ccab6684f412c7fff672123611230eab",
+    "moe": "0d6eaa03799170612db6fed71ea15d54399953a132c9da9d5ea13ce740ac70b4",
+    "atten_kernel_only": "3c27cd4bfe853222a7d31f8b569b8e7a56719882dab14f0131c8904180e1c651",
+    "linear_op_kernel_only": "294e57da4baab45f26bb16972bbcae6acf272d99fc70b5f4126daaf18c33ae8c",
+    "moe_kernel_only": "88252b91b24933e4f3116999083cbc974cb16a22f67b90bf986bc23e0511c96c",
+    "cpu_overhead": "de6cc91751674a7c7b97e0c62d90c3521d1997110ae224be0802e1f429ebec5f",
+    "kernel_gap": "ac00bc53e77b2684ed7564443816ebae7c7209b095de456d90e926fa2e9cdc5d",
+    "cpu_overhead_kernel_only": "d03c2d5de2e056773fa45a5940b65d128bdc9ca380bef5231e5f313c1e10ebc5"
+  },
+  "graph_log_hash": "d99f9d13a9f3a438ffb0045236f415e6444ffc01c54047116ff98cb95676b15a",
+  "attention": [
+    "577e9f0fcdaaf8310358b0f8658b6169ceb6f8a055092330603e747be631d8a7",
+    "b3dae06756d2b59aee3c49bc3ed0dc6c7acdbfbfe55737b873d64d1ff99c4dcc",
+    "e197ed9b86084ce6739defd9cba6aa773238524022660aacf713a27ac9a1b82d"
+  ],
+  "tp": [
+    "abccc7dbf673f3a280a52e08ed64c8f514458ff5d00c1f6527b927061c893a66",
+    "8270ebe6c0d645bbb8c26fa64d2337be83e97136dfa42b2bb8a20289958979e7"
+  ],
+  "routing": "26a60a57071071519445ba43ce810718da57da8dfe8b44ca2d1e750016a6c129",
+  "comparisons_sha256": "b1a84c366f724a8e5cf5629e65778dc367c795cd39621ad957f8d157e0f8c0b8",
+  "full_layers": 94,
+  "checked_shapes": 175,
+  "max_abs_difference_ms": {
+    "fast": {
+      "wall": 1.4210854715202004e-14,
+      "device": 1.4210854715202004e-14
+    },
+    "sklearn": {
+      "wall": 1.4210854715202004e-14,
+      "device": 1.4210854715202004e-14
+    },
+    "repeat": {
+      "wall": 1.4210854715202004e-14,
+      "device": 1.4210854715202004e-14
+    },
+    "reverse": {
+      "wall": 1.4210854715202004e-14,
+      "device": 1.4210854715202004e-14
+    }
+  },
+  "first_predictions": [
+    [
+      1656.4580984236934,
+      1652.8934076687372
+    ],
+    [
+      83.59231962407421,
+      63.47690061637236
+    ],
+    [
+      46.40533873526312,
+      44.99895002782598
+    ],
+    [
+      16.24532150150581,
+      15.326409368631273
+    ]
+  ]
+}

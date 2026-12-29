@@ -1,0 +1,218 @@
+"""Draw the A100 W1 0.80× and W2 1/41 figures from archived report CSVs.
+
+Run from the repository root with python -B tools/a100_plot.py. The layout follows
+results/w2-kv/e3-96gpu/grouped/w2-short-long-ttft-p90.png, including its inset.
+"""
+from __future__ import annotations
+
+import csv
+import math
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from metrics import plot
+from metrics.report import comparable
+from matplotlib import font_manager, pyplot as plt
+from matplotlib.lines import Line2D
+from matplotlib.patches import Rectangle
+from matplotlib.ticker import FixedLocator, NullFormatter, StrMethodFormatter
+
+OUT = ROOT / "results" / "a100"
+# Published page size and annotation positions in typographic points, measured
+# from the lower left. Measurements themselves are always in data coordinates.
+PAGE = (408, 263)
+MAIN = (40, 31, 356, 211)
+INK, BLUE, ORANGE, BORDER = "#15191d", "#174d78", "#c1430a", "#78848b"
+CASES = {
+    "W1": {
+        "stem": "w1-ttft-tpot-p90", "level": 80, "count": 56,
+        "axes": plot.LABELS["W1"][:2],
+        "limits": (1.4, 1900, 24, 215),
+        "major": ((2, 10, 100, 1000), (40, 80, 120, 160, 200)),
+        "minor": ((5, 20, 50, 200, 500), ()),
+        "inset": (145, 141, 153, 96),
+        "zoom": (1.84, 3.52, 37, 65),
+        "zmajor": ((2, 2.5, 3, 3.5), (40, 50, 60)),
+        "zminor": ((), ()),
+        "caption": (76, 40),
+        "labels": [
+            ("Weighted", "Length", 82, 220, "center"),
+            ("Length", "TPS", 192, 106, "left"),
+            ("Cache", "Batch", 347, 204, "left"),
+            ("Length", "Isolated", 362, 50, "right"),
+            ("Pure", "Isolated", 256, 72, "right"),
+        ],
+        "zoom_labels": [
+            ("Cache", "Cache", 171, 150, "left"),
+            ("Balanced", "Cache", 178, 167, "left"),
+            ("Pure", "Cache", 184, 182, "left"),
+            ("User", "Cache", 197, 222, "center"),
+            ("Cache", "Sticky", 232, 192, "left"),
+        ],
+    },
+    "W2": {
+        "stem": "w2-short-long-ttft-p90", "level": 41, "count": 36,
+        "axes": ("P90 TTFT for short requests (s)", "P90 TTFT for long requests (s)"),
+        "limits": (0.112, 84, 11, 465),
+        "major": ((0.2, 1, 10, 50), (15, 30, 100, 300)),
+        "minor": ((0.5, 2, 5, 20), (20, 50, 200)),
+        "inset": (208, 158, 187, 79),
+        "zoom": (0.132, 2.08, 14.10, 15.99),
+        "zmajor": ((0.2, 0.5, 1, 2), (14.5, 15, 15.5)),
+        "zminor": ((0.3,), ()),
+        "caption": (177, 66),
+        "labels": [
+            ("Weighted", "Isolated", 81, 231, "left"),
+            ("BinPack", "Isolated", 85, 209, "left"),
+            ("Length", "Isolated", 128, 172, "right"),
+            ("Cache", "Isolated", 85, 106, "left"),
+            ("Weighted", "Length", 349, 126, "right"),
+        ],
+        "zoom_labels": [
+            ("Length", "Dynamic", 228, 195, "left"),
+            ("Length", "Cache", 255, 226, "left"),
+            ("Length", "Length", 251, 212, "left"),
+            ("Cache", "Dynamic", 342, 183, "right"),
+            ("Cache", "Cache", 367, 166, "right"),
+        ],
+    },
+}
+
+
+def read_rows(path, workload, level):
+    """Accept standard metrics.report CSVs and original wide pressure summaries."""
+    selected = {}
+    with path.open(encoding="utf-8-sig") as stream:
+        for r in csv.DictReader(stream):
+            pair = r.get("routing") or r["service"], r["engine"]
+            flag = r.get("comparable") or r["ranked"]
+            if (r.get("workload", workload).upper() != workload or int(r.get("level", level)) != level
+                    or flag != str(comparable(workload, pair))):
+                raise ValueError(f"Unexpected experiment or comparison flag for {pair}")
+            if flag != "True":
+                continue
+            cells = selected.setdefault(r.get("scope", "pooled"), {})
+            if pair in cells:
+                raise ValueError(f"Duplicate {pair} in {path}")
+            cells[pair] = r
+    return selected
+
+
+def load(workload, case, directory):
+    rows = read_rows(directory / "summary.csv", workload, case["level"])
+    pooled = rows["pooled"]
+    # W1 includes all comparable points regardless of the separate KV capacity audit.
+    if workload == "W1":
+        points = {p: (float(r["ttft_p90_ms"]) / 1000, float(r["tpot_p90_ms"])) for p, r in pooled.items()}
+    elif all("short_ttft_p90_ms" in r and "long_ttft_p90_ms" in r for r in pooled.values()):
+        points = {p: (float(r["short_ttft_p90_ms"]) / 1000, float(r["long_ttft_p90_ms"]) / 1000)
+                  for p, r in pooled.items()}
+    else:
+        if "short" not in rows or "long" not in rows:
+            rows = read_rows(directory / "by_length.csv", workload, case["level"])
+        if rows["short"].keys() != pooled.keys() or rows["long"].keys() != pooled.keys():
+            raise ValueError("Unmatched short and long strategies")
+        points = {p: (float(rows["short"][p]["ttft_p90_ms"]) / 1000,
+                      float(rows["long"][p]["ttft_p90_ms"]) / 1000) for p in pooled}
+    if not all(math.isfinite(v) and v > 0 for xy in points.values() for v in xy):
+        raise ValueError("Expected positive, finite P90 values")
+    if len(points) != case["count"]:
+        raise ValueError(f"Expected {case['count']} comparable strategies, got {len(points)}")
+    return points
+
+
+def panel(fig, box, points, front, limits, major, minor, log_axes, *, detail=False):
+    ax = fig.add_axes([v / PAGE[i % 2] for i, v in enumerate(box)])
+    plot.panel(ax, points, front, "", "")
+    for axis, name, ticks, marks in zip((ax.xaxis, ax.yaxis), "xy", major, minor):
+        getattr(ax, f"set_{name}scale")("log" if name in log_axes else "linear")
+        axis.set_major_locator(FixedLocator(ticks))
+        axis.set_major_formatter(StrMethodFormatter("{x:g}"))
+        axis.set_minor_locator(FixedLocator(marks))
+        axis.set_minor_formatter(NullFormatter())
+    ax.set(xlim=limits[:2], ylim=limits[2:])
+    ax.tick_params(length=2.5, width=0.55, labelsize=8.6, pad=2.5)
+    ax.tick_params(which="minor", length=1.7, width=0.4)
+    # The grouped W2 inset uses slightly larger markers than its overview.
+    groups = [is_front for is_front in (False, True)
+              if any((key in front) == is_front for key in points)]
+    for artist, is_front in zip(ax.collections, groups, strict=True):
+        artist.set_facecolor(ORANGE if is_front else BLUE)
+        artist.set_sizes([25 if is_front else (23.3 if detail else 20.8)])
+        artist.set_zorder(4 if is_front else 3)
+    return ax
+
+
+def annotate(ax, labels, points, front):
+    for routing, engine, x, y, align in labels:
+        key = routing, engine
+        color = ORANGE if key in front else INK
+        anchor = {"left": (0, 0.5), "right": (1, 0.5), "center": (0.5, 0)}[align]
+        ax.annotate(" × ".join(key), xy=points[key], xycoords="data",
+                    xytext=(x, y), textcoords="figure points", ha=align, va="center",
+                    fontsize=9.1, color=color, zorder=5,
+                    arrowprops=dict(arrowstyle="-", relpos=anchor, lw=0.5, color=color,
+                                    shrinkA=1, shrinkB=4.1))
+
+
+def draw(workload, case):
+    directory = OUT / workload.lower()
+    points = load(workload, case, directory)
+    front = plot.pareto(points)
+    x0, x1, y0, y1 = case["zoom"]
+    detail = {p: (x, y) for p, (x, y) in points.items() if x0 <= x <= x1 and y0 <= y <= y1}
+    xmin, xmax, ymin, ymax = case["limits"]
+    if not all(xmin < x < xmax and ymin < y < ymax for x, y in points.values()):
+        raise ValueError("Overview limits need adjustment")
+    if not front <= detail.keys() or not front <= {(r, e) for r, e, *_ in case["zoom_labels"]}:
+        raise ValueError("Not all Pareto strategies have inset labels")
+    fig = plt.figure(figsize=(PAGE[0]/72, PAGE[1]/72), dpi=144)
+    ax = panel(fig, MAIN, points, front, case["limits"], case["major"], case["minor"],
+               "xy" if workload == "W2" else "x")
+    ax.set_xlabel(case["axes"][0], fontsize=10.5, labelpad=4)
+    ax.set_ylabel(case["axes"][1], fontsize=10.5, labelpad=6)
+    ax.add_patch(Rectangle((x0, y0), x1-x0, y1-y0, fc="none", ec=BORDER, lw=0.5,
+                           ls=(0, (4, 2.8)), zorder=2))
+    fig.text(case["caption"][0]/PAGE[0], case["caption"][1]/PAGE[1],
+             "Detail", ha="right", va="center", fontsize=8.4)
+    inset = panel(fig, case["inset"], detail, front, case["zoom"], case["zmajor"],
+                  case["zminor"], "x" if workload == "W2" else "", detail=True)
+    inset.text(0.98, 0.96, "Detail", ha="right", va="top", fontsize=8.4, transform=inset.transAxes)
+    annotate(ax, case["labels"], points, front)
+    annotate(inset, case["zoom_labels"], detail, front)
+    legend = [Line2D([], [], color=c, marker=m, linestyle="", markersize=5, label=l)
+              for c, m, l in [(ORANGE, "D", "Pareto-optimal"), (BLUE, "o", "Other strategies")]]
+    fig.legend(handles=legend, loc="upper center", ncol=2, frameon=False, handletextpad=0.2,
+               fontsize=9.4, borderaxespad=0.08, bbox_to_anchor=(0.53, 1))
+    # Ensure the inset and its tick labels never obscure overview measurements.
+    fig.canvas.draw()
+    inset_bounds = inset.get_tightbbox(fig.canvas.get_renderer()).padded(4 * fig.dpi/72)
+    for key, xy in points.items():
+        if inset_bounds.contains(*ax.transData.transform(xy)):
+            raise ValueError(f"Inset would hide {key}")
+    stem = directory / case["stem"]
+    fig.savefig(stem.with_suffix(".pdf"), metadata={"CreationDate": None})
+    # Match the published raster size. Agg truncates fractional pixels by default.
+    fig.set_size_inches(*(round(side * 600 / 72) / 600 for side in PAGE))
+    fig.savefig(stem.with_suffix(".png"), dpi=600)
+    plt.close(fig)
+    with (directory / "latency_p90.csv").open("w", encoding="utf-8", newline="") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(["routing", "engine", *plot.LABELS[workload][2:], "pareto", "in_detail"])
+        for pair, xy in points.items():
+            writer.writerow([*pair, *xy, pair in front, pair in detail])
+    print(f"{workload}: {len(points)} ranked strategies, {len(detail)} in detail.")
+    for pair in sorted(front, key=points.get):
+        print("  ", " × ".join(pair), *points[pair])
+
+
+if __name__ == "__main__":
+    fonts = {f.name for f in font_manager.fontManager.ttflist}
+    family = next(f for f in ("Times New Roman", "Liberation Serif", "DejaVu Serif") if f in fonts)
+    with plt.rc_context({"font.family": family, "font.size": 9, "axes.linewidth": 0.55,
+                         "pdf.fonttype": 42, "axes.edgecolor": INK, "axes.labelcolor": INK,
+                         "text.color": INK, "xtick.color": INK, "ytick.color": INK}):
+        for workload, case in CASES.items():
+            draw(workload, case)

@@ -7,7 +7,18 @@
 | [W1 多轮请求](w1/README.md) | Prefill 与 decode 共置 | 3 个服务 × 4 个 TP8 引擎 | 8 × 11，56 组参与排名 | P90 TTFT / P90 TPOT |
 | [W2 长短输入](w2/README.md) | 仅 prefill 池 | 9 个服务 × 2 个 TP8 引擎 | 8 × 10，36 组参与排名 | 短请求 / 长请求的 P90 TTFT |
 
-仓库提供模拟器、按调度种子汇总的实验结果和绘图脚本。原始请求、用户与会话标识、前缀哈希和计时表均不随仓库分发。示例可以在没有 GPU 和模型权重的机器上运行。
+仓库提供模拟器、按调度种子汇总的实验结果、绘图脚本和 A100 的 Frontier 实测拟合数据。原始请求、用户与会话标识、前缀哈希和整步计时表均不随仓库分发。示例可以在没有 GPU 和模型权重的机器上运行。
+
+## A100 原生模拟结果
+
+[A100 实验总览](results/a100/README.md) · [实测数据和重新拟合](simulator/frontier/profiles/a100/README.md)
+
+两组均模拟 12 个 Qwen3-235B-A22B BF16 TP8 引擎，共 96 张 A100。使用实测拟合的 Frontier 原生逐步预测。下表为选定负载，仓库的默认运行配置保持不变。
+
+| 实验和负载 | 模拟结果 | 图表 |
+|---|---|---|
+| [W1 · 0.8× 到达速率](results/a100/w1/report.md) | Cache × Cache 的 TTFT、TPOT 两项 P90 最低，但有 2/20 个窗口超过 GPU KV 实测容量。 | [散点图](results/a100/w1/w1-ttft-tpot-p90.png) · [矩阵](results/a100/w1/matrices.csv) |
+| [W2 · 1/41 分组抽样](results/a100/w2/report.md) | 6 个服务各 2 个引擎。固定 Dynamic，从 Cache 切换至 Length，短请求首字 P90 降低 86.50%，长请求增加 5.07%。 | [散点图](results/a100/w2/w2-short-long-ttft-p90.png) · [矩阵](results/a100/w2/matrices.csv) |
 
 ## 仓库结构
 
