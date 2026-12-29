@@ -2,6 +2,12 @@
 
 W1 用带输出长度的请求评估两层调度，适合前缀重复较多的多轮对话或工具调用。服务层先选服务，服务内再排队和分配引擎。每个引擎同时执行 prefill 和 decode，回放保留原始到达间隔。
 
+## A100 单窗口结果
+
+[80% KV 前缀抽样的 88 个组合](../results/a100/single-window/w1-kv80/report.md) · [W1 DRAM 容量对比](../results/a100/single-window/w1-kv80-dram/report.md) · [完整矩阵](../results/a100/single-window/w1-kv80/matrices.csv) · [GPU KV 超限图](../results/a100/single-window/w1-kv80/gpu-kv-over.png) · [与 0.8× 缩放对比](../results/a100/single-window/w1-kv80/vs_rate.csv)
+
+在 10 份样本、每份 10 个调度种子下，Cache × Cache 的平均 TTFT P90 为 1.965 秒，TPOT P90 为 40.63 ms/token，均为可比组合中最低。100 次 CPU 模拟中有 14 次超过 GPU KV 容量。
+
 ## 历史双窗口结果
 
 多轮编程助手请求中，相邻轮次经常重复工具定义和历史消息。本次回放沿用原始到达间隔，两个窗口共 6,057 条请求，预热后计分 4,833 条。按工具和消息估算前缀，未人工添加共同前缀。
@@ -44,7 +50,7 @@ python -m w1 --trace /path/to/requests.json.gz --workers 4
 | `--sample-fraction 0.8` | 按共享前缀抽取 80% | 不变 | 1,200 秒，预热 120 秒 |
 | `--rate 0.8` | 全部请求 | 到达间隔乘以 1.25 | 1,500 秒，预热 150 秒 |
 
-以下命令使用[原生 A100 运行环境](../simulator/README.md#a100-运行方式)和默认 trace 目录，按[80% 抽样对照](../results/a100/single-window/w1/report.md)的配置生成 10 份样本。使用新的拟合目录。该命令回放全部 88 个策略组合，原对照仅回放了两个组合。
+以下命令使用[原生 A100 运行环境](../simulator/README.md#a100-运行方式)和默认 trace 目录，按[80% 抽样全矩阵](../results/a100/single-window/w1-kv80/report.md)的配置生成 10 份样本。使用新的拟合目录。该命令回放全部 88 个策略组合，共 8,800 次模拟。
 
 ```bash
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
