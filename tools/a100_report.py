@@ -101,10 +101,19 @@ def capacity_table(sweep, key, label):
 
 def rebuild(directory, workload):
     path = directory / "metrics.json"
-    sweep = read_results(path, workload)
     data = json.loads(path.read_text())
     require(data["archive_sha256"] == ARCHIVES[workload][1] and data["gpu_kv_tokens"] == CAPACITY,
             "Unexpected experiment")
+    write_tables(directory, workload)
+
+
+def write_tables(directory, workload):
+    """Render a validated aggregate snapshot without changing the historical archive pins."""
+    path = directory / "metrics.json"
+    sweep = read_results(path, workload)
+    data = json.loads(path.read_text())
+    require(sweep.window_count in (1, 2) and data["gpu_kv_tokens"] == CAPACITY,
+            "Unexpected window count or capacity")
     trials = defaultdict(list)
     for row in data["runs"]:
         trials[ROUTES[row["traffic"]], ENGINES[row["batching"]]].append(row)
@@ -142,9 +151,11 @@ def rebuild(directory, workload):
             parts.extend(matrix(sweep, sweep.bands[band], k) for k in BAND_FIELDS if k != "n")
     parts.append("## GPU KV 容量检查")
     parts.append("以下三表覆盖全部组合。峰值包含活动和预留页，不含可驱逐的历史前缀。"
-                 "容量为每引擎 322,816 tokens。每次回放含两个窗口，超限一次即计入该次回放。")
+                 "容量为每引擎 322,816 tokens。" +
+                 ("每次回放含两个窗口，超限一次即计入该次回放。" if sweep.window_count == 2
+                  else "每次回放只有一个窗口，超限窗口数等于超限回放数。"))
     for key, label in (("peak_pinned_tokens", "单引擎峰值（tokens）"),
-                       ("windows_above_gpu", f"超限窗口数（共 {2 * len(sweep.seeds)} 个）"),
+                       ("windows_above_gpu", f"超限窗口数（共 {sweep.window_count * len(sweep.seeds)} 个）"),
                        ("seeds_above_gpu", f"超限回放数（共 {len(sweep.seeds)} 次）")):
         parts.append(capacity_table(sweep, key, label))
     report.write_text("\n\n".join(parts) + "\n", encoding="utf-8")
@@ -153,9 +164,17 @@ def rebuild(directory, workload):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, help="Optional directory with original raw/ and sampling/ archives")
+    parser.add_argument("--single-window", action="store_true", help="Rebuild the continuous multi-prefill snapshot")
     args = parser.parse_args()
+    if args.single_window and args.source:
+        parser.error("--source expects the historical double-window archives")
     for workload in ARCHIVES:
         folder = RESULTS / workload.lower()
+        if args.single_window:
+            folder = RESULTS / "single-window" / workload.lower()
+            write_tables(folder, workload)
+            print(folder / "report.md")
+            continue
         if args.source:
             import_archive(args.source, workload, folder)
         rebuild(folder, workload)

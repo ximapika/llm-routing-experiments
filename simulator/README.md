@@ -27,7 +27,7 @@ python -B -m w2.kv --mode e3 --legacy-pd --services 6 --workers 8 \
   --multi-prefill --a100-fit-work artifacts/w2-multi-fit --output artifacts/w2-multi
 ```
 
-W1 的 `--rate` 同比例缩放相对到达时间、窗口和预热时长，保留请求集合。W2 的 `w2.kv` 会生成对照与分组两种样本，使用 `grouped` 目录对比历史分组实验。以上命令自动采用 A100 的 322,816 token 软准入上限，使用原生预测，不加载整步计时表。Python 接口通过 `dataclasses.replace(cfg, multi_prefill=True)` 和支持批预测的 `NativeTiming` 启用。
+两组默认单窗口回放 20 分钟，开头预热 2 分钟。加 `--windows 2` 可复现旧实验的两段独立回放。W2 抽样分区不随回放窗口数改变。W1 的 `--rate` 同比例缩放相对到达时间、窗口和预热时长，保留请求集合。W2 的 `w2.kv` 会生成对照与分组两种样本，使用 `grouped` 目录对比历史分组实验。以上命令自动采用 A100 的 322,816 token 软准入上限，使用原生预测，不加载整步计时表。Python 接口通过 `dataclasses.replace(cfg, multi_prefill=True)` 和支持批预测的 `NativeTiming` 启用。
 
 ## 策略入口
 

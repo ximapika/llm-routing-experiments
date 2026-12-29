@@ -1,4 +1,4 @@
-"""Index complete prefix pages in two independent replay windows."""
+"""Index complete prefix pages for W1, sharing prefixes throughout each replay."""
 from __future__ import annotations
 
 from array import array
@@ -14,6 +14,7 @@ from simulator.policies.service.routing import hash32
 from .access import DEFAULT_MODEL, records as trace_records, resolve_trace
 
 BLOCK_BYTES = 1024
+WINDOW, WARM = 1_200_000, 120_000
 
 
 def _canonical(value):
@@ -112,37 +113,45 @@ def _request(data, index):
 def _window(records, index, start, duration, warmup):
     rows = []
     estimated = 0
-    fingerprint = hashlib.sha256()
     for req, blocks in sorted(records, key=lambda pair: (pair[0].arrival_ms, pair[0].request_id)):
         if blocks is not None:
             req = replace(req, pages=index.message_pages(blocks, req.input_tokens))
             estimated += 1
         rows.append(req)
+    return rows, window_metadata(rows, start, start + duration, warmup, estimated)
+
+
+def window_metadata(rows, start, end, warmup, estimated):
+    """Describe the exact requests that will be replayed, in replay order."""
+    fingerprint = hashlib.sha256()
+    for req in rows:
         fingerprint.update(_canonical([req.request_id, req.arrival_ms, req.input_tokens, req.output_tokens,
                                        req.user_location, req.affinity_bucket, req.sticky_bucket]))
         fingerprint.update(req.pages)
     measured = [r for r in rows if r.arrival_ms >= start + warmup]
     if not measured:
-        raise ValueError(f"no scored requests in [{start + warmup}, {start + duration})")
-    meta = dict(start_ms=start, end_ms=start + duration, fingerprint=fingerprint.hexdigest(),
+        raise ValueError(f"no scored requests in [{start + warmup}, {end})")
+    return dict(start_ms=start, end_ms=end, fingerprint=fingerprint.hexdigest(),
                 requests=len(rows), message_estimates=estimated,
                 scored_requests=len(measured), scored_input_tokens=sum(r.input_tokens for r in measured),
                 input_tokens=sum(r.input_tokens for r in rows), output_tokens=sum(r.output_tokens for r in rows),
                 longest=max(r.input_tokens + r.output_tokens for r in rows),
                 present={k: sum(getattr(r, k) is not None for r in rows)
                          for k in ("user_location", "sticky_bucket", "affinity_bucket")})
-    return rows, meta
 
 
-def load_windows(path: Path, start_ms: int, window_ms: int, warmup_ms: int, *,
-                 model=DEFAULT_MODEL, index_path: Path | None = None):
-    """Read unsorted JSONL once. Retain no raw messages or user IDs in replay objects."""
+def load_windows(path: Path, start_ms: int, window_ms: int = WINDOW, warmup_ms: int = WARM, *,
+                 windows: int = 1, model=DEFAULT_MODEL, index_path: Path | None = None,
+                 estimated_ids: set[str] | None = None):
+    """Read unsorted JSONL once. Each window gets its own prefix index and warmup."""
+    if type(windows) is not int or windows < 1:
+        raise ValueError("windows must be a positive integer")
     if not 0 <= warmup_ms < window_ms:
         raise ValueError("expected 0 <= warmup-ms < window-ms")
-    indexes = [PrefixIndex(), PrefixIndex()]
-    records = [[], []]
+    indexes = [PrefixIndex() for _ in range(windows)]
+    records = [[] for _ in range(windows)]
     seen = set()
-    stop = start_ms + 2 * window_ms
+    stop = start_ms + windows * window_ms
     for number, data in trace_records(path, model, index_path, start_ms, stop):
         try:
             arrival = data.get("arrival_ms")
@@ -150,13 +159,15 @@ def load_windows(path: Path, start_ms: int, window_ms: int, warmup_ms: int, *,
                 raise ValueError("expected finite arrival_ms")
             if not start_ms <= arrival < stop:
                 continue
-            i = int(arrival >= start_ms + window_ms)
+            i = int((arrival - start_ms) // window_ms)
             row, blocks = _request(data, indexes[i])
             if row.request_id in seen:
                 raise ValueError("duplicate request_id")
             seen.add(row.request_id)
+            if estimated_ids is not None and blocks is not None:
+                estimated_ids.add(row.request_id)
             records[i].append((row, blocks))
         except (ValueError, OverflowError) as exc:
             raise ValueError(f"invalid trace at line {number}: {exc}") from None
     return [_window(records[i], indexes[i], start_ms + i * window_ms, window_ms, warmup_ms)
-            for i in (0, 1)]
+            for i in range(windows)]

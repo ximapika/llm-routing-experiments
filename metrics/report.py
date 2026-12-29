@@ -60,6 +60,7 @@ class Sweep:
     timing: str
     pooled: dict
     bands: dict
+    window_count: int = 1
 
     @property
     def ranked(self):
@@ -86,11 +87,14 @@ def read_results(path: Path, expected=None):
     for t, b in product(ROUTES, engines):
         pair = ROUTES[t], engines[b]
         trials = [index[t, b, seed] for seed in seeds]
-        # The runner already pools both windows before taking a quantile.
+        # The runner takes each quantile across all scored arrivals for the seed.
         pooled[pair] = average([row["metrics"] for row in trials], fields)
         for band in bands:
             bands[band][pair] = average([row["by_input"][band] for row in trials], BAND_FIELDS)
-    return Sweep(workload, seeds, list(engines.values()), data["frontier_commit"], pooled, bands)
+    # Older compact snapshots omit window metadata and used two independent replays.
+    window_count = len(data["windows"]) if "windows" in data else data.get("window_count", 2)
+    return Sweep(workload, seeds, list(engines.values()), data["frontier_commit"], pooled, bands,
+                 window_count)
 
 
 def ranking(sweep, cells, key):
@@ -146,8 +150,10 @@ def write_report(sweep, output):
     output.mkdir(parents=True, exist_ok=True)
     write_csv(output / "summary.csv", sweep, {"pooled": sweep.pooled})
     timing = "Synthetic timings. For testing only." if sweep.timing == "demo" else f"Frontier `{sweep.timing}`"
+    scope = ("pools requests from both windows" if sweep.window_count == 2
+             else "uses all scored arrivals in one continuous window")
     sections = [f"# {sweep.workload} · {timing}",
-                f"Mean over {len(sweep.seeds)} paired seeds. Each seed pools requests from both windows. "
+                f"Mean over {len(sweep.seeds)} paired seeds. Each seed {scope}. "
                 f"{len(sweep.ranked)} combinations are ranked. † marks exclusions, ★ the best value, "
                 "and bold the top three including ties. Utilization and MFU are diagnostic estimates."]
     for group, fields in METRICS[sweep.workload].items():

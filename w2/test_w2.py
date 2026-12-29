@@ -22,7 +22,15 @@ class InputTests(unittest.TestCase):
                                   (200, 80), (210, 255), (300, 256)]:
                     f.write(json.dumps(dict(request_id=f"{t}-{length}", arrival_ms=t,
                                             input_tokens=length, block_hashes=[1]*(length//256))) + "\n")
-            (a, b), _ = load(path, Spec(100, 100, 10, 1))
+            (a, b), _ = load(path, Spec(100, 100, 10, 1, windows=2))
+            (merged,), (full,) = load(path, Spec(100, 200, 10, 1), include_full=True)
+        self.assertEqual(merged.ids, a.ids + b.ids)
+        self.assertEqual(merged.arrival.tolist(), [0, 20, 20, 100, 110])
+        self.assertEqual(merged.meta["scored"], 4)
+        self.assertEqual(merged.meta["eligible_scored"], 4)
+        self.assertEqual(merged.meta["eligible"], 5)
+        self.assertEqual(merged.meta["excluded"], 1)
+        self.assertEqual(full.meta["end_ms"], 300)
         self.assertEqual(a.ids, ["100-12", "120-512", "120-1"])
         self.assertEqual(a.meta["scored"], 2)
         self.assertEqual(a.meta["excluded"], 1)

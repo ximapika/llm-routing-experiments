@@ -10,6 +10,7 @@ import warnings
 from tools.trace import trace_file
 
 DEFAULT_MODEL = "qwen3-coder-plus"
+PARTITION_MS = 600_000
 
 
 def _open(path):
@@ -79,6 +80,9 @@ def resolve_trace(path: Path, start_ms: int | None, window_ms: int, *, model=DEF
         raise ValueError("window-ms must be positive")
     if start_ms is not None:
         return path, start_ms
+    # The source partition starts at 10:30. Rounding it to a 20-minute
+    # replay boundary would silently discard the second half of the trace.
+    alignment = min(window_ms, PARTITION_MS)
     with _open(path) as source:
         for line in source:
             try:
@@ -91,7 +95,7 @@ def resolve_trace(path: Path, start_ms: int | None, window_ms: int, *, model=DEF
                     else:
                         arrival = (_access(row, model) or {}).get("arrival_ms")
                 if type(arrival) in (int, float) and math.isfinite(arrival):
-                    return path, math.floor(arrival) // window_ms * window_ms
+                    return path, math.floor(arrival) // alignment * alignment
             except (ValueError, OverflowError, RecursionError):
                 break
     raise ValueError("cannot infer the first replay window; supply --start-ms")

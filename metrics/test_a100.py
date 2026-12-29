@@ -10,7 +10,7 @@ from metrics.plot import coordinates, pareto
 from metrics.report import read_results
 from simulator.efficiency import dense_peak
 from simulator.matrix import SEEDS
-from tools.a100_report import RESULTS, rebuild
+from tools.a100_report import RESULTS, rebuild, write_tables
 
 
 def rows(path):
@@ -19,6 +19,33 @@ def rows(path):
 
 
 class A100ResultsTests(unittest.TestCase):
+    def test_single_window(self):
+        for name, trials, total, scored, rate in (("W1", 880, 6057, 5449, .8),
+                                                   ("W2", 8000, 3403, 3044, 1)):
+            src = RESULTS / "single-window" / name.lower()
+            with self.subTest(workload=name), TemporaryDirectory() as tmp:
+                dest = Path(tmp)
+                data = json.loads((src / "metrics.json").read_bytes())
+                self.assertEqual((data["window_count"], data["requests"], data["scored"]),
+                                 (1, total, scored))
+                self.assertEqual((data["window_ms"], data["warmup_ms"]), (1200000/rate, 120000/rate))
+                self.assertTrue(data["multi_prefill"])
+                self.assertFalse(data["interpolation"])
+                self.assertEqual(len(data["runs"]), trials)
+                for r in data["runs"]:
+                    self.assertEqual(r["windows_above_gpu"], int(r["peak_pinned_tokens"] > 322816))
+                    if name == "W2":
+                        self.assertEqual(sum(b["n"] for b in r["by_input"].values()), scored)
+                for file in ("metrics.json", "report.md"):
+                    shutil.copyfile(src / file, dest / file)
+                write_tables(dest, name)
+                for file in ("report.md", "summary.csv", "matrices.csv"):
+                    self.assertEqual((dest / file).read_bytes(), (src / file).read_bytes())
+                points = coordinates(read_results(src / "metrics.json"))
+                front = {(r["routing"], r["engine"]) for r in rows(src / "latency_p90.csv")
+                         if r["pareto"] == "True"}
+                self.assertEqual(front, pareto(points))
+
     def test_regenerate(self):
         for workload, expected in (("W1", 56), ("W2", 36)):
             src = RESULTS / workload.lower()

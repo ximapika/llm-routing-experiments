@@ -63,7 +63,7 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(run.length_roles(run.CONFIG), run.LENGTH_ROUTING)
 
     def test_observer_pools_both_windows_without_changing_trial(self):
-        spec = Spec(0, window_ms=100, warmup_ms=10)
+        spec = Spec(0, window_ms=100, warmup_ms=10, windows=2)
         data = [prepare([("warm", 0, LONG, tuple(range(LONG // BLOCK))),
                          ("short", arrival, SHORT, tuple(range(SHORT // BLOCK)))], spec, w)
                 for w, arrival in enumerate((10, 18))]

@@ -4,6 +4,7 @@ from dataclasses import replace
 import json
 import unittest
 
+from .analyze import reusable_tokens
 from .kv_sample import long_groups, paired_samples, select
 from .workload import BLOCK, LONG, SHORT, Spec, sample_indices
 
@@ -16,7 +17,7 @@ def row(uid, at, length, family):
 
 
 class MatchedSamplingTests(unittest.TestCase):
-    spec = Spec(0, window_ms=180_000, warmup_ms=60_000, sample_denominator=2)
+    spec = Spec(0, window_ms=180_000, warmup_ms=60_000, sample_denominator=2, windows=2)
 
     def test_phase_counts_and_unchanged_short_and_middle_requests(self):
         lengths = (SHORT, SHORT + 1, LONG - 1, LONG, LONG + 1, LONG + 8192)
@@ -98,8 +99,39 @@ class MatchedSamplingTests(unittest.TestCase):
             self.assertEqual(window["long"]["reusable_tokens"], LONG - BLOCK)
             self.assertEqual(window["long"]["high_reuse_requests"], 1)
 
+    def test_continuous_replay_preserves_both_arms_and_only_warms_once(self):
+        # Keep the original 1/41 sample in each of the four selection strata.
+        parts = [[row(f"{w}-{i}", (i // 41)*120_000 + i % 41 + .25,
+                      LONG + (i % 2)*BLOCK, i % 9) for i in range(164)] for w in range(2)]
+        single = Spec(0, sample_denominator=41)
+        dual = Spec(0, sample_denominator=41, windows=2)
+        def samples(spec):
+            return next(paired_samples(parts, [[], []], spec, [7], candidates=8))
+        _, before, audit_before = samples(dual)
+        _, after, audit_after = samples(single)
+        self.assertEqual(audit_before["selection"], audit_after["selection"])
+        for (a, b), (merged,) in zip(before, after):
+            self.assertEqual(merged.ids, a.ids + b.ids)
+            self.assertEqual(merged.arrival.tolist(), a.arrival.tolist() + (b.arrival + 600_000).tolist())
+            self.assertEqual(merged.lengths.tolist(), a.lengths.tolist() + b.lengths.tolist())
+            self.assertEqual(merged.meta["scored"], a.meta["scored"] + b.meta["scored"] + 1)
+            self.assertEqual(merged.meta["scored_rps"], 7/1080)
+        for arm in ("control", "grouped"):
+            self.assertEqual(audit_after[arm]["long_groups_including_warmup"],
+                             audit_before[arm]["long_groups_including_warmup"])
+            self.assertEqual(len(audit_after[arm]["windows"]), 1)
+
+    def test_global_radix_shares_only_matching_prefixes_across_sampling_boundary(self):
+        parts = [[row(0, 599_999, LONG, "b")],
+                 [row(1, 0, LONG, "a"), row(2, 0, LONG, "b")]]
+        _, pairs, audit = next(paired_samples(parts, [[], []], Spec(0, sample_denominator=1), [0], 1))
+        for (sample,) in pairs:
+            self.assertEqual(sample.arrival.tolist(), [599_999, 600_000, 600_000])
+            self.assertEqual(reusable_tokens(sample).tolist(), [0, 0, LONG - BLOCK])
+        self.assertEqual(audit["grouped"]["bands"]["long"]["reusable_tokens"], LONG - BLOCK)
+
     def test_partial_minutes_do_not_span_independent_windows(self):
-        spec = Spec(0, window_ms=120_000, warmup_ms=30_000, sample_denominator=2)
+        spec = Spec(0, window_ms=120_000, warmup_ms=30_000, sample_denominator=2, windows=2)
         windows = [[(f"req-{w}-{i}", at, BLOCK, (i,))
                     for i, at in enumerate((30_000, 90_000))] for w in range(2)]
         _, (_, grouped), audit = next(paired_samples(windows, [[], []], spec, [0], 4))

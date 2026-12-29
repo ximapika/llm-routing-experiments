@@ -100,7 +100,8 @@ def smoke(directory: Path, workers: int):
     for workload in ("w1", "w2"):
         out = directory / workload
         inputs = ["--trace", directory / (workload + ".jsonl"), "--output", out,
-                  "--start-ms", 0, "--window-ms", WINDOW_MS, "--warmup-ms", 6000,
+                  "--start-ms", 0, "--window-ms", 2 * WINDOW_MS,
+                  "--warmup-ms", 6000,
                   "--workers", workers]
         if workload == "w2":
             inputs.extend(["--sample-denominator", 1])

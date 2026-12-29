@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import gzip
 import hashlib
 import json
@@ -17,18 +17,23 @@ from tools.trace import trace_file
 
 LIMIT = 163_840
 SHORT, LONG = 2_048, 32_768
-WINDOW, WARM = 600_000, 120_000
+WINDOW, WARM = 1_200_000, 120_000
 
 
 @dataclass(frozen=True)
 class Spec:
     start_ms: int
-    window_ms: int = WINDOW
+    window_ms: int | None = None
     warmup_ms: int = WARM
     sample_denominator: int = 20
     sample_seed: int = 0
+    windows: int = 1
 
     def __post_init__(self):
+        if type(self.windows) is not int or self.windows not in (1, 2):
+            raise ValueError("Expected one or two replay windows")
+        if self.window_ms is None:
+            object.__setattr__(self, "window_ms", WINDOW // self.windows)
         if not 0 <= self.warmup_ms < self.window_ms:
             raise ValueError("Expected 0 <= warmup-ms < window-ms")
         if self.sample_denominator < 1:
@@ -38,22 +43,37 @@ class Spec:
     def scored_ms(self):
         return self.window_ms - self.warmup_ms
 
+    @property
+    def sampling_ms(self):
+        """Length of the first of two sampling intervals, independent of replay resets."""
+        return self.windows * self.window_ms // 2
+
     @classmethod
     def from_args(cls, args):
         return cls(args.start_ms, args.window_ms, args.warmup_ms,
-                   args.sample_denominator, args.sample_seed)
+                   args.sample_denominator, args.sample_seed, args.windows)
 
 
 def add_arguments(parser: argparse.ArgumentParser):
     parser.add_argument("--trace", type=Path, default=Path(__file__).resolve().parent / "trace",
                         help="Local JSONL file, optionally gzipped, or directory (default: w2/trace)")
     parser.add_argument("--start-ms", type=int,
-                        help="Inclusive start in ms (default: first arrival rounded down to a window)")
+                        help="Inclusive start in ms (default: start of first sampling interval)")
     parser.add_argument("--output", type=Path, default=Path("artifacts/w2"))
-    parser.add_argument("--window-ms", type=int, default=WINDOW, help="Duration of each of two windows")
+    parser.add_argument("--windows", type=int, choices=(1, 2), default=1,
+                        help="Continuous replay by default. Use 2 for two independent cold starts.")
+    parser.add_argument("--window-ms", type=int,
+                        help="Duration of each replay window (default: 1200000 divided by --windows)")
     parser.add_argument("--warmup-ms", type=int, default=WARM, help="Unscored prefix of each window")
     parser.add_argument("--sample-denominator", type=int, default=20, help="Retain 1/N in each phase")
     parser.add_argument("--sample-seed", type=int, default=0)
+
+
+def resolve_inputs(args):
+    """Align both replay modes to the original sampling clock."""
+    spec = Spec.from_args(args)
+    path, start = resolve_trace(args.trace, args.start_ms, spec.sampling_ms)
+    return path, replace(spec, start_ms=start)
 
 
 def resolve_trace(path: Path, start_ms: int | None, window_ms: int) -> tuple[Path, int]:
@@ -140,7 +160,7 @@ def radix(chains):
 
 
 def read_windows(path, spec):
-    """Read just the two windows. Sorting is stable for simultaneous arrivals."""
+    """Read the two sampling intervals. Sorting is stable for simultaneous arrivals."""
     rows = [[], []]
     excluded = [[], []]
     seen = set()
@@ -148,7 +168,8 @@ def read_windows(path, spec):
     # Compare boundaries in the input clock, then subtract the window origin
     # before scaling seconds to milliseconds. Multiplying epoch times first
     # can collapse distinct arrivals onto the same timestamp.
-    bounds = [spec.start_ms + w * spec.window_ms for w in range(3)]
+    bounds = [spec.start_ms, spec.start_ms + spec.sampling_ms,
+              spec.start_ms + spec.windows * spec.window_ms]
     seconds = [t / 1000 for t in bounds]
     for number, row, at, raw in _records(path):
         start, middle, end = seconds if raw else bounds
@@ -226,22 +247,38 @@ def prepare(rows, spec, w, excluded=()):
                 idx, paths, meta)
 
 
+def prepare_windows(parts, spec, excluded):
+    """Build fresh radix indexes from the selected rows, one per replay window."""
+    if len(parts) != 2 or len(excluded) != 2:
+        raise ValueError("Expected two sampling intervals")
+    if spec.windows == 2:
+        return [prepare(rows, spec, i, excluded[i]) for i, rows in enumerate(parts)]
+    # Local segment numbers from separately built radix trees cannot be joined.
+    # Shift only the second interval's relative arrival clock. Ties retain file order.
+    rows = list(parts[0])
+    rows.extend((uid, t + spec.sampling_ms, n, chain) for uid, t, n, chain in parts[1])
+    return [prepare(rows, spec, 0, [*excluded[0], *excluded[1]])]
+
+
 def load(path, spec, *, include_full=False):
-    """Index sampled traffic for replay and optionally eligible traffic for analysis."""
-    windows, excluded = read_windows(path, spec)
-    sample, full = [], []
-    for i, rows in enumerate(windows):
-        chosen = [rows[j] for j in sample_indices(rows, spec)]
-        data = prepare(chosen, spec, i, excluded[i])
-        data.meta.update(eligible=len(rows), eligible_scored=sum(t >= spec.warmup_ms for _,t,_,_ in rows))
-        sample.append(data)
-        if include_full:
-            full.append(data if len(chosen) == len(rows) else prepare(rows, spec, i, excluded[i]))
-        rows.clear()
+    """Sample within the original phases before building replay windows."""
+    parts, excluded = read_windows(path, spec)
+    selected = [[rows[j] for j in sample_indices(rows, spec)] for rows in parts]
+    sample = prepare_windows(selected, spec, excluded)
+    full = []
+    if include_full:
+        full = (sample if all(len(a) == len(b) for a, b in zip(parts, selected))
+                else prepare_windows(parts, spec, excluded))
+    for i, data in enumerate(sample):
+        rows = parts[i:i+1] if spec.windows == 2 else parts
+        data.meta.update(eligible=sum(map(len, rows)),
+                         eligible_scored=sum(t + j*spec.sampling_ms >= spec.warmup_ms
+                                             for j, part in enumerate(rows) for _, t, _, _ in part))
     return sample, full
 
 
 def source_info(spec):
     return dict(block_tokens=BLOCK, context_limit=LIMIT,
                 sampling=dict(method="request_id_sha256_bottom_k", strata=["warmup", "scored"],
+                              intervals=2, interval_ms=spec.sampling_ms, phase_split_ms=spec.warmup_ms,
                               denominator=spec.sample_denominator, seed=spec.sample_seed))

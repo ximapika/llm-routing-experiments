@@ -7,7 +7,7 @@ from dataclasses import replace
 import numpy as np
 
 from .analyze import counts, describe, reusable_tokens
-from .workload import BLOCK, LONG, SHORT, prepare, sample_indices
+from .workload import BLOCK, LONG, SHORT, prepare_windows, sample_indices
 
 DEPTH = LONG // BLOCK
 METHOD = "long_prefix_group_32k"
@@ -72,7 +72,8 @@ def select(rows, spec, window, candidates=128, *, groups=None):
              for p in (0, 1)]
     if not sum(quota) or spec.sample_denominator == 1:
         return control, control, dict(profile_distance=0., chosen_candidate=0)
-    minutes = (spec.window_ms + 59999) // 60_000
+    duration = spec.sampling_ms if window == 0 else spec.window_ms * spec.windows - spec.sampling_ms
+    minutes = (duration + 59999) // 60_000
     targets = {p: _profile(times, lengths, np.flatnonzero(
         (lengths >= LONG) & ((times >= spec.warmup_ms) == p)), minutes)
         for p in (0, 1) if quota[p]}
@@ -116,7 +117,7 @@ def _bursts(data, spec):
 
 
 def describe_sample(full, selected, histories, groups, spec):
-    """Pool two independent histories. No request IDs or prefix bytes are exported."""
+    """Pool replay histories. No request IDs or prefix bytes are exported."""
     all_groups = Counter(chosen=0, partial=0, multi_request_long_rows=0, long_rows=0, largest=0)
     windows = []
     for original, sample, history, families in zip(full, selected, histories, groups):
@@ -160,18 +161,26 @@ def describe_sample(full, selected, histories, groups, spec):
 
 
 def paired_samples(raw, excluded, base, seeds, candidates):
-    full = [prepare(rows, base, w, excluded[w]) for w, rows in enumerate(raw)]
+    full = prepare_windows(raw, base, excluded)
     histories = [reusable_tokens(d) for d in full]
     groups = [long_groups(rows, base) for rows in raw]
-    original = describe_sample(full, full, histories, groups, base)
+    # Audit group integrity within the original sampling intervals even when
+    # the same prefix spans their boundary in the continuous replay.
+    families = groups
+    if base.windows == 1:
+        offset = len(raw[0])
+        shifted = [([i + offset for i in a], [i + offset for i in b]) for a, b in groups[1]]
+        families = [groups[0] + shifted]
+    original = describe_sample(full, full, histories, families, base)
     for seed in seeds:
         spec = replace(base, sample_seed=seed)
-        pairs, choices = ([], []), []
+        parts, choices = ([], []), []
         for w, rows in enumerate(raw):
             old, new, detail = select(rows, spec, w, candidates, groups=groups[w])
             choices.append(detail)
-            for arm, ix in zip(pairs, (old, new)):
-                arm.append(prepare([rows[i] for i in ix], spec, w, excluded[w]))
-        profiles = [describe_sample(full, arm, histories, groups, spec) for arm in pairs]
+            for arm, ix in zip(parts, (old, new)):
+                arm.append([rows[i] for i in ix])
+        pairs = tuple(prepare_windows(arm, spec, excluded) for arm in parts)
+        profiles = [describe_sample(full, arm, histories, families, spec) for arm in pairs]
         yield spec, pairs, dict(original=original, control=profiles[0], grouped=profiles[1],
                                 selection=choices, candidates=candidates)

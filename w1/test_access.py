@@ -34,7 +34,7 @@ class AccessTests(unittest.TestCase):
     def test_origin_filter_and_equivalent_normalized_requests(self):
         path, start = resolve_trace(self.folder, None, 10000)
         self.assertEqual((path, start), (self.raw, 10000))
-        windows = load_windows(path, start, 10000, 1000)
+        windows = load_windows(path, start, 10000, 1000, windows=2)
         self.assertEqual([rows[0].request_id for rows, _ in windows], ["early", "late"])
         normalized = self.folder / "input.jsonl"
         with normalized.open("w", encoding="utf-8") as f:
@@ -45,9 +45,20 @@ class AccessTests(unittest.TestCase):
                                       tools=[{"name": "lookup"}])), file=f)
         self.assertEqual(resolve_trace(normalized, None, 10000)[1], 10000)
         self.assertEqual(resolve_trace(normalized, 12345, 10000)[1], 12345)
-        self.assertEqual(load_windows(normalized, start, 10000, 1000), windows)
+        self.assertEqual(load_windows(normalized, start, 10000, 1000, windows=2), windows)
+        self.assertEqual(load_windows(normalized, start, 20000, 1000),
+                         load_windows(path, start, 20000, 1000))
         with self.assertRaisesRegex(ValueError, "--trace"):
             resolve_trace(self.folder, None, 10000)
+
+    def test_twenty_minute_replay_keeps_original_partition_start(self):
+        start = 1_792_636_200_000  # 2026-10-22 10:30 UTC+8
+        row = event("early", start + 121_000)
+        row["__time__"] = str(start // 1000 + 3)
+        with gzip.open(self.raw, "wt", encoding="utf-8") as stream:
+            print(json.dumps(row), file=stream)
+        self.assertEqual(resolve_trace(self.raw, None, 1_200_000)[1], start)
+        self.assertEqual(resolve_trace(self.raw, start + 42, 1_200_000)[1], start + 42)
 
     def test_malformed_envelope_does_not_abort_mixed_model_log(self):
         expected = load_windows(self.raw, 10000, 10000, 1000)
@@ -66,13 +77,14 @@ class AccessTests(unittest.TestCase):
                  for i, rid, at in ((2, "late", 21800.0), (5, "early", 13700.0))]
         path = self.folder / "index.jsonl.gz"
 
-        def indexed():
+        def indexed(window_ms=10000):
             with gzip.open(path, "wt", encoding="utf-8") as stream:
                 for item in items:
                     print(json.dumps(item), file=stream)
-            return load_windows(self.raw, 10000, 10000, 1000, index_path=path)
+            return load_windows(self.raw, 10000, window_ms, 1000, index_path=path)
 
         self.assertEqual(indexed(), load_windows(self.raw, 10000, 10000, 1000))
+        self.assertEqual(indexed(20000), load_windows(self.raw, 10000, 20000, 1000))
         items[1]["request_id"] = "different"
         with self.assertRaisesRegex(ValueError, "disagree at line 5"):
             indexed()

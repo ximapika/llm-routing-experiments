@@ -1,4 +1,4 @@
-"""Replay two independent W2 windows through a prefill-only TP8 pool."""
+"""Replay W2 continuously through a prefill-only TP8 pool."""
 from __future__ import annotations
 
 import argparse
@@ -18,7 +18,7 @@ from simulator.efficiency import Meter
 from simulator.prefill.grid import _grid
 from simulator.prefill.replay import Usage, compile_kernel, open_kernel, pack, replay as replay_prefill, temporary_kernel
 from tools.experiment import replay_context, replay_metadata, replay_timing, report_results
-from .workload import LONG, SHORT, Spec, add_arguments, load, resolve_trace, source_info
+from .workload import LONG, SHORT, add_arguments, load, resolve_inputs, source_info
 
 SERVICES = 9
 ENGINES_PER_SERVICE = 2
@@ -136,6 +136,8 @@ def sweep(data, spec, workers, timing_dir, output, *, mode="legacy", config=CONF
           observer=None, sampling=None):
     if workers < 1:
         raise ValueError("workers must be positive")
+    if len(data) != spec.windows:
+        raise ValueError("Replay window count differs from spec")
     if len(ROUTES) != 8 or len(ENGINES) != 10:
         raise ValueError("Expected 8 routing and 10 engine policies")
     metadata = replay_metadata(timing_dir)
@@ -176,8 +178,7 @@ def main(*, full=False):
     args = parser.parse_args()
     try:
         cases = scenarios(args, CONFIG)
-        args.trace, args.start_ms = resolve_trace(args.trace, args.start_ms, args.window_ms)
-        spec = Spec.from_args(args)
+        args.trace, spec = resolve_inputs(args)
         timing = replay_timing(args, auto_fit=full)
         data, eligible = load(args.trace, spec, include_full=full)
     except (ValueError, FileNotFoundError) as exc:

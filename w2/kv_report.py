@@ -114,7 +114,7 @@ def collect(source, output, seeds, reference=None):
                 raise ValueError("Grouped sampling metadata disagrees with audit")
             if any(not audit[arm]["bands"][b]["requests"] for b in sweep.bands):
                 raise ValueError("Paired W2 comparison requires all three input bands")
-            for w, profile in zip(data["windows"], audit[arm]["windows"]):
+            for w, profile in zip(data["windows"], audit[arm]["windows"], strict=True):
                 if (w["scored"] != profile["all"]["requests"]
                         or w["scored_input_tokens"] != profile["all"]["input_tokens"]
                         or any(w[b] != profile[b]["requests"] for b in sweep.bands)):
@@ -139,6 +139,7 @@ def collect(source, output, seeds, reference=None):
             if arm not in merged:
                 merged[arm] = {k: data[k] for k in ("workload", "traffic", "batching", "frontier_commit")}
                 merged[arm].update(seeds=[], runs=[], mode=data["mode"], sampling=arm,
+                                   window_count=len(data["windows"]),
                                    services=len(data["config"]["policy"]["weights"]),
                                    engines_per_service=data["config"]["engines_per_service"])
             target = merged[arm]

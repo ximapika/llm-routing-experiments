@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .workload import BLOCK, LIMIT, LONG, SHORT, Spec, add_arguments, load, resolve_trace, source_info
+from .workload import BLOCK, LIMIT, LONG, SHORT, add_arguments, load, resolve_inputs, source_info
 
 
 def reusable_tokens(data):
@@ -165,8 +165,7 @@ def main():
     parser.add_argument("--timing-dir", type=Path, help="Accepted for CLI compatibility, never read")
     args = parser.parse_args()
     try:
-        args.trace, args.start_ms = resolve_trace(args.trace, args.start_ms, args.window_ms)
-        spec = Spec.from_args(args)
+        args.trace, spec = resolve_inputs(args)
     except ValueError as exc:
         parser.error(str(exc))
     analyze(args.trace, spec, args.output, args.workers)

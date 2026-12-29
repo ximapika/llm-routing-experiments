@@ -11,7 +11,7 @@ from tools.experiment import replay_timing
 from . import run
 from .blocking import blocking_summary
 from .kv_sample import METHOD, paired_samples
-from .workload import LONG, Spec, add_arguments, read_windows, resolve_trace
+from .workload import LONG, add_arguments, read_windows, resolve_inputs
 
 
 def main():
@@ -20,7 +20,7 @@ def main():
     add_options(parser)
     parser.set_defaults(output=Path("artifacts/w2-kv"), mode="e3")
     parser.add_argument("--samples", type=int, default=1, help="Number of consecutive sampling seeds")
-    parser.add_argument("--candidates", type=int, default=128, help="Traffic-only candidates per window")
+    parser.add_argument("--candidates", type=int, default=128, help="Traffic-only candidates per sampling interval")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--services", type=int, choices=(6, 9), default=9,
                         help="Six or nine services, two TP8 engines each (96 or 144 GPUs)")
@@ -28,10 +28,9 @@ def main():
     args = parser.parse_args()
     if min(args.samples, args.workers, args.candidates) < 1:
         parser.error("Expected positive samples, workers and candidates")
-    trace, args.start_ms = resolve_trace(args.trace, args.start_ms, args.window_ms)
-    spec = Spec.from_args(args)
     base = replace(run.CONFIG, policy=replace(run.CONFIG.policy, weights=(1.,) * args.services))
     try:
+        trace, spec = resolve_inputs(args)
         cases = scenarios(args, base)
         timing = replay_timing(args)
     except (ValueError, FileNotFoundError) as exc:

@@ -6,7 +6,7 @@ W2 用于观察长输入对短请求排队和 TTFT 的影响。模拟从请求�
 
 ## 实验结果
 
-本次选取输入长度呈双峰的在线文本请求。按窗口和预热阶段分层抽取约 5% 的流量，共 6,977 条，计分 5,528 条。其中 1,658 条短输入（≤ 2,048 token），2,280 条长输入（≥ 32,768 token），其余 1,590 条为中等输入。下图每个请求权重相同，两个主峰约为 780 和 73,400 token。
+以下历史双窗口实验选取输入长度呈双峰的在线文本请求。按窗口和预热阶段分层抽取约 5% 的流量，共 6,977 条，计分 5,528 条。其中 1,658 条短输入（≤ 2,048 token），2,280 条长输入（≥ 32,768 token），其余 1,590 条为中等输入。下图每个请求权重相同，两个主峰约为 780 和 73,400 token。
 
 <img src="../results/w2/input_length_density.png" alt="抽样后计分请求的输入长度分布，在 780 和 73400 token 附近有两个峰" width="520">
 
@@ -41,7 +41,7 @@ W2 用于观察长输入对短请求排队和 TTFT 的影响。模拟从请求�
 python -m w2 --trace /path/to/requests.jsonl --workers 4
 ```
 
-默认以第一条请求的到达时间向下对齐到窗口边界。需要固定窗口时使用 `--start-ms`，单位为毫秒。只做分析可运行 `python -m w2.analyze`，无需 Frontier 或编译器。
+默认以第一条请求的到达时间向下对齐到抽样分区边界。需要固定窗口时使用 `--start-ms`，单位为毫秒。只做分析可运行 `python -m w2.analyze`，无需 Frontier 或编译器。
 
 ## 合成示例与分步命令
 
@@ -51,9 +51,9 @@ python -m w2 --trace /path/to/requests.jsonl --workers 4
 python -m pip install -r requirements.txt
 python -m tools.demo
 python -m w2.analyze --trace artifacts/demo/w2.jsonl --start-ms 0 \
-  --window-ms 30000 --warmup-ms 6000 --sample-denominator 1 --output artifacts/demo/w2
+  --window-ms 60000 --warmup-ms 6000 --sample-denominator 1 --output artifacts/demo/w2
 python -m w2.run --trace artifacts/demo/w2.jsonl --start-ms 0 \
-  --window-ms 30000 --warmup-ms 6000 --sample-denominator 1 \
+  --window-ms 60000 --warmup-ms 6000 --sample-denominator 1 \
   --timing-dir artifacts/demo/timing --output artifacts/demo/w2 --workers 2
 python -m metrics.report --results artifacts/demo/w2/results.json --output artifacts/demo/w2
 python -m w2.plot --results artifacts/demo/w2/results.json --output artifacts/demo/w2
@@ -74,12 +74,14 @@ python -m unittest w2.test_w2
 
 | 字段 | 要求 |
 |---|---|
-| `request_id` | 两窗内唯一的非空字符串，用于抽样和配对随机数 |
+| `request_id` | 全程唯一的非空字符串，用于抽样和配对随机数 |
 | `arrival_ms` | 有限数值，单位毫秒，与 `--start-ms` 使用相同时间原点 |
 | `input_tokens` | 正整数，超过 163,840 的请求在抽样前剔除 |
 | `block_hashes` | 按输入顺序排列的完整块标识，恰好 `floor(input_tokens / 256)` 项，整份输入统一为整数或非空字符串。相同块使用稳定标识，只有从第一个块开始连续相同才可复用 |
 
-从起点取两个相邻的左闭右开窗口，单窗默认 600,000 ms，前 120,000 ms 预热。每窗独立冷启动，预热影响缓存和排队。请求按到达时间稳定排序。每窗的预热期、计分期分别按请求数除以 `--sample-denominator` 后四舍五入，选取 `SHA256("w2:{sample_seed}:{request_id}")` 最小的对应数量，保留原到达时间。分母默认 20，种子 `--sample-seed` 默认 0。小样本可设分母为 1 保留全部请求。每窗抽样后至少需要一条计分请求。
+默认从起点连续回放 1,200,000 ms，前 120,000 ms 预热一次。中点不清空缓存或队列。为固定样本，仍将原始时间轴均分为两个抽样分区，分别按前 120,000 ms 和其余时间分层。第二个分区开头的请求也计分。选好样本后按原到达时间合并并重建全局前缀索引。`--windows 2` 可复现两个独立窗口，每段默认 600,000 ms。`--window-ms` 始终指单个回放窗口的长度。
+
+普通抽样按每层请求数除以 `--sample-denominator` 后四舍五入，选取 `SHA256("w2:{sample_seed}:{request_id}")` 最小的对应数量。分母默认 20，种子 `--sample-seed` 默认 0。小样本可设分母为 1 保留全部请求。A100 的 1/41 实验使用 `w2.kv` 的 grouped 样本，长请求按前 32K token 分组，短、中请求保留原抽样方式。
 
 ## 模型与指标
 
@@ -87,7 +89,7 @@ python -m unittest w2.test_w2
 - Length 路由中 S0 接收不超过 49,152 token 的输入，S1–S8 接收至少 12,288 token 的输入。重叠区按 24,576 的偏好分界、负载和缓存选址。Isolated 在每个服务内以 24,576 为界，长短各占一台引擎。
 - 策略选址读取到达时的缓存快照。执行开始时重新检查本地缓存，按完整的 256-token 块复用，至少重算一个 token。未命中部分按每步最多 8,192 token 分块，历史模式用单条计时表。[原生多条 Prefill](../simulator/README.md#多请求-prefill-组批) 可共享剩余预算与同批完整前缀，直接调用 Frontier 预测整步时间。外部路由在 Prefill 完成后看到新前缀。
 - 矩阵包含 8 × 10 个组合，其中 36 个参与排名。无用户或会话标识时，User、HRW 回退到 Weighted，Sticky 使用随机桶。仅模拟 Prefill 时 TPS 等效 Dynamic，Multi 等效 Cache，PD 仅模拟选址。这些行或列保留供核对，均不参与排名。
-- 每种子合并两窗计分期到达的请求，以最近秩计算各分位数，等待所有请求完成。TTFT 包含排队和执行两段，达标线为 2 秒。KV 复用率为复用 token 总数除以输入 token 总数。吞吐按计分期内完成的请求和对应输入量统计，含预热期到达且在计分期完成的请求。GPU 利用率与 MFU 仅统计计分期内的执行部分。矩阵报告取 10 个配对种子的均值。
+- 每种子汇集全部计分期到达的请求，以最近秩计算各分位数，等待所有请求完成。TTFT 包含排队和执行两段，达标线为 2 秒。KV 复用率为复用 token 总数除以输入 token 总数。吞吐按计分期内完成的请求和对应输入量统计，含预热期到达且在计分期完成的请求。GPU 利用率与 MFU 仅统计计分期内的执行部分。矩阵报告取 10 个配对种子的均值。
 
 ## 输出
 

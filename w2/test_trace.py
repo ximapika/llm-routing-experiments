@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from .workload import Spec, add_arguments, read_windows, resolve_trace
+from .workload import Spec, add_arguments, read_windows, resolve_inputs, resolve_trace
 
 
 class TraceTests(unittest.TestCase):
@@ -26,7 +26,7 @@ class TraceTests(unittest.TestCase):
                     stream.write(json.dumps(row) + "\n")
             selected, start = resolve_trace(path.parent, None, 1000)
             self.assertEqual((selected, start), (path, epoch * 1000))
-            (a, b), _ = read_windows(selected, Spec(start, 1000, 0))
+            (a, b), _ = read_windows(selected, Spec(start, 2000, 0))
         delta = (after - epoch) * 1000
         self.assertEqual(a, [("5", delta, 513, (0, 1)), ("4", delta, 11, ())])
         self.assertEqual(b, [("3", 0, 256, (0,))])
@@ -39,12 +39,18 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(args.output, Path("artifacts/w2"))
         with TemporaryDirectory() as folder:
             path = Path(folder) / "example.jsonl"
-            path.write_text(json.dumps(dict(arrival_ms=args.window_ms + 1.5)))
-            self.assertEqual(resolve_trace(path, args.start_ms, args.window_ms)[1], args.window_ms)
-            self.assertEqual(resolve_trace(path, 123, args.window_ms)[1], 123)
+            path.write_text(json.dumps(dict(arrival_ms=600_001.5)))
+            for options, count, duration in (([], 1, 1_200_000), (["--windows", "2"], 2, 600_000)):
+                args = parser.parse_args(["--trace", str(path), *options])
+                selected, spec = resolve_inputs(args)
+                self.assertEqual((selected, spec.start_ms), (path, 600_000))
+                self.assertEqual((spec.windows, spec.window_ms, spec.warmup_ms), (count, duration, 120_000))
+            self.assertEqual(resolve_trace(path, 123, 600_000)[1], 123)
             (path.parent / "other.json").touch()
             with self.assertRaisesRegex(ValueError, "--trace"):
-                resolve_trace(path.parent, None, args.window_ms)
+                resolve_trace(path.parent, None, 600_000)
+        with self.assertRaisesRegex(ValueError, "one or two"):
+            Spec(0, windows=3)
 
     def test_missing_native_tail_is_not_a_normalized_record(self):
         row = dict(timestamp=0, input_length=257, request_id="a", input_block_hash_ids=[1])

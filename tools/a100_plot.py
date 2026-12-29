@@ -5,6 +5,7 @@ results/w2-kv/e3-96gpu/grouped/w2-short-long-ttft-p90.png, including its inset.
 """
 from __future__ import annotations
 
+import argparse
 import csv
 import math
 from pathlib import Path
@@ -209,10 +210,43 @@ def draw(workload, case):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--single-window", action="store_true", help="Plot the continuous multi-prefill snapshot")
+    parser.add_argument("--workload", choices=("W1", "W2"))
+    args = parser.parse_args()
+    if args.single_window:
+        OUT = OUT / "single-window"
+        CASES["W1"].update(limits=(1.4, 3000, 24, 215), inset=(135, 146, 144, 91),
+                           zoom=(1.78, 3.05, 35, 64), caption=(71, 38), zmajor=((2, 2.5, 3), (40, 50, 60)),
+                           zoom_labels=[("Cache", "Cache", 166, 151, "left"),
+                                        ("Balanced", "Cache", 176, 165, "left"),
+                                        ("Pure", "Cache", 186, 178, "left"),
+                                        ("User", "Cache", 190, 221, "center"),
+                                        ("Cache", "Sticky", 213, 213, "left")],
+                           labels=[("Weighted", "Length", 82, 220, "center"),
+                                   ("Length", "TPS", 192, 103, "left"),
+                                   ("Cache", "Batch", 338, 211, "left"),
+                                   ("Length", "Isolated", 369, 49, "right"),
+                                   ("Pure", "Isolated", 244, 67, "right")])
+        CASES["W2"].update(limits=(0.112, 84, 12, 770),
+                           zoom=(0.132, 3.25, 15.8, 19.5),
+                           zmajor=((0.2, 0.5, 1, 2, 3), (16, 17, 18, 19)),
+                           caption=(183, 62),
+                           labels=[("Weighted", "Isolated", 82, 234, "left"),
+                                   ("BinPack", "Isolated", 85, 203, "left"),
+                                   ("Length", "Isolated", 132, 162, "right"),
+                                   ("Cache", "Isolated", 84, 84, "left"),
+                                   ("Weighted", "Length", 349, 135, "right")],
+                           zoom_labels=[("Length", "Dynamic", 226, 184, "left"),
+                                        ("Length", "Cache", 250, 228, "left"),
+                                        ("Length", "Length", 252, 210, "left"),
+                                        ("Cache", "Dynamic", 349, 170, "right"),
+                                        ("Cache", "Cache", 366, 196, "right")])
     fonts = {f.name for f in font_manager.fontManager.ttflist}
     family = next(f for f in ("Times New Roman", "Liberation Serif", "DejaVu Serif") if f in fonts)
     with plt.rc_context({"font.family": family, "font.size": 9, "axes.linewidth": 0.55,
                          "pdf.fonttype": 42, "axes.edgecolor": INK, "axes.labelcolor": INK,
                          "text.color": INK, "xtick.color": INK, "ytick.color": INK}):
         for workload, case in CASES.items():
-            draw(workload, case)
+            if args.workload is None or workload == args.workload:
+                draw(workload, case)

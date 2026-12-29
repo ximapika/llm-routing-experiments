@@ -1,4 +1,4 @@
-"""Run the complete W1 matrix using two consecutive trace windows."""
+"""Run W1 as one continuous 20-minute replay by default."""
 from __future__ import annotations
 
 import argparse
@@ -23,11 +23,10 @@ from simulator.policies.engine.tps import TPSReplay
 from simulator.matrix import ROUTES, ENGINES, SEEDS, CONFIG, REFERENCE, CONTROL
 from simulator.modes import add_options, scenarios, progress
 from tools.experiment import replay_context, replay_metadata, replay_timing, report_results
-from .workload import DEFAULT_MODEL, load_windows, resolve_trace
+from .kv_sample import DEFAULT_CANDIDATES, sample_windows
+from .workload import DEFAULT_MODEL, WINDOW, WARM, load_windows, resolve_trace
 
 TRACE_DIR = Path(__file__).resolve().parent / "trace"
-WINDOW = 600_000
-WARM = 120_000
 LATENCY = {"ttft": (50, 90, 95, 99), "tpot": (95, 99), "e2e": (95,)}
 W1_LATENCY = dict(LATENCY, tpot=(90, 95, 99))
 
@@ -154,9 +153,12 @@ def scale_arrivals(data, warmup_ms, rate):
     return scaled, warmup_ms / rate
 
 
-def sweep(data, warmup_ms, workers, timing_dir, output, native=True, *, mode="legacy", config=CONFIG, rate=1):
+def sweep(data, warmup_ms, workers, timing_dir, output, native=True, *, mode="legacy", config=CONFIG,
+          rate=1, sampling=None):
     if workers < 1:
         raise ValueError("workers must be positive")
+    if sampling is not None and rate != 1:
+        raise ValueError("W1 prefix sampling preserves the original arrival clock")
     metadata = replay_metadata(timing_dir)
     data, warmup_ms = scale_arrivals(data, warmup_ms, rate)
     tasks = list(product(ROUTES, ENGINES, SEEDS))
@@ -177,10 +179,30 @@ def sweep(data, warmup_ms, workers, timing_dir, output, native=True, *, mode="le
                    mixed_prefill_decode=True, decode_simulated=True,
                    dense_tflops=dense_peak(make_clock(timing_dir).grid),
                    utilization_source="model estimates, no hardware telemetry", runs=runs)
+    if sampling is not None:
+        profile["sampling"] = sampling
+    _write_profile(output, profile)
+    return profile
+
+
+def _write_profile(output, profile):
     output.mkdir(parents=True, exist_ok=True)
     tmp = output / "results.json.tmp"
     tmp.write_text(json.dumps(profile, separators=(",", ":"), allow_nan=False) + "\n", encoding="utf-8")
     tmp.replace(output / "results.json")
+
+
+def _combine_samples(profiles):
+    """Give each (sample, scheduler seed) pair one vote in the usual matrix report."""
+    first = profiles[0]
+    combined = {k: v for k, v in first.items() if k not in ("windows", "runs", "sampling", "seeds")}
+    combined.update(window_count=len(first["windows"]), seeds=[], runs=[], samples=[])
+    for profile in profiles:
+        seed = profile["sampling"]["seed"]
+        combined["samples"].append(dict(sampling=profile["sampling"], windows=profile["windows"]))
+        combined["seeds"].extend(f"{seed}/{s}" for s in profile["seeds"])
+        combined["runs"].extend(dict(row, seed=f"{seed}/{row['seed']}") for row in profile["runs"])
+    return combined
 
 
 def main(*, full=False):
@@ -191,15 +213,34 @@ def main(*, full=False):
     parser.add_argument("--index", type=Path, help="Optional request index for large access logs")
     parser.add_argument("--model", default=DEFAULT_MODEL, help="Model filter for access logs")
     parser.add_argument("--start-ms", type=int, help="First window start in ms, inclusive")
-    parser.add_argument("--window-ms", type=int, default=WINDOW, help="Duration of each of two windows")
+    parser.add_argument("--windows", type=int, choices=(1, 2), default=1,
+                        help="Independent replays (default 1, use 2 for the historical split)")
+    parser.add_argument("--window-ms", type=int,
+                        help="Duration of each window in source ms (default 1200000 divided by --windows)")
     parser.add_argument("--warmup-ms", type=int, default=WARM, help="Unscored prefix of each window")
     parser.add_argument("--output", type=Path, default=Path("artifacts/w1"))
     parser.add_argument("--workers", type=int, default=2)
-    parser.add_argument("--rate", type=float, default=1,
-                        help="Scale arrival rate, preserving requests and scaling both windows and warmup")
+    pressure = parser.add_mutually_exclusive_group()
+    pressure.add_argument("--rate", type=float, default=1,
+                          help="Scale arrival rate, preserving requests and scaling duration and warmup")
+    pressure.add_argument("--sample-fraction", type=float,
+                          help="Keep this fraction of W1 requests by prefix group at original arrival times")
+    parser.add_argument("--sample-seed", type=int, help="First prefix sampling seed (default 0)")
+    parser.add_argument("--samples", type=int, default=1, help="Consecutive prefix sampling seeds")
+    parser.add_argument("--candidates", type=int,
+                        help=f"Traffic-only candidates per sample and window (default {DEFAULT_CANDIDATES})")
     parser.add_argument("--timing-dir", type=Path)
     parser.add_argument("--python-pool", action="store_true", help="Disable the optional C++17 page cache")
     args = parser.parse_args()
+    if args.window_ms is None:
+        args.window_ms = WINDOW // args.windows
+    if args.sample_fraction is None:
+        if args.samples != 1 or args.candidates is not None or args.sample_seed is not None:
+            parser.error("--sample-seed, --samples and --candidates require --sample-fraction")
+    elif not 0 < args.sample_fraction <= 1:
+        parser.error("Expected 0 < --sample-fraction <= 1")
+    if args.samples < 1 or (args.candidates is not None and args.candidates < 1):
+        parser.error("--samples and --candidates must be positive")
     try:
         if not math.isfinite(args.rate) or args.rate <= 0:
             raise ValueError("Expected a positive finite arrival rate multiplier")
@@ -210,16 +251,36 @@ def main(*, full=False):
             if args.index is None and local_index.is_file():
                 args.index = local_index
         trace, start = resolve_trace(args.trace, args.start_ms, args.window_ms, model=args.model)
-        timing = replay_timing(args, auto_fit=full)
+        estimated_ids = set() if args.sample_fraction is not None else None
         data = load_windows(trace, start, args.window_ms, args.warmup_ms,
-                            model=args.model, index_path=args.index)
+                            windows=args.windows, model=args.model, index_path=args.index,
+                            estimated_ids=estimated_ids)
+        if args.sample_fraction is None:
+            inputs = [(data, None)]
+        else:
+            first = args.sample_seed or 0
+            inputs = [sample_windows(data, args.warmup_ms, args.sample_fraction, seed,
+                                     args.candidates or DEFAULT_CANDIDATES, estimated_ids=estimated_ids)
+                      for seed in range(first, first + args.samples)]
+        timing = replay_timing(args, auto_fit=full)
     except (ValueError, FileNotFoundError) as exc:
         parser.error(str(exc))
     for mode, config, output in cases:
-        sweep(data, args.warmup_ms, args.workers, timing, output, not args.python_pool,
-              mode=mode, config=config, rate=args.rate)
-        print(f"Wrote {len(ROUTES)*len(ENGINES)} combinations × {len(SEEDS)} seeds to {output / 'results.json'}")
-        if full:
+        profiles = []
+        for selected, sampling in inputs:
+            folder = output if args.samples == 1 else output / f"sample-{sampling['seed']}"
+            if sampling is not None:
+                count = sum(len(rows) for rows, _ in selected)
+                scored = sum(m["scored_requests"] for _, m in selected)
+                print(f"W1 sample {sampling['seed']}: {count} requests, {scored} scored", flush=True)
+            profiles.append(sweep(selected, args.warmup_ms, args.workers, timing, folder, not args.python_pool,
+                                  mode=mode, config=config, rate=args.rate, sampling=sampling))
+        if args.samples > 1:
+            _write_profile(output, _combine_samples(profiles))
+        print(f"Wrote {len(ROUTES)*len(ENGINES)} combinations × {len(SEEDS)*args.samples} trials "
+              f"to {output / 'results.json'}")
+    if full:
+        for _, _, output in cases:
             report_results("W1", output)
 
 

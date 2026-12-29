@@ -2,7 +2,7 @@
 
 W1 用带输出长度的请求评估两层调度，适合前缀重复较多的多轮对话或工具调用。服务层先选服务，服务内再排队和分配引擎。每个引擎同时执行 prefill 和 decode，回放保留原始到达间隔。
 
-## 实验结果
+## 历史双窗口结果
 
 多轮编程助手请求中，相邻轮次经常重复工具定义和历史消息。本次回放沿用原始到达间隔，两个窗口共 6,057 条请求，预热后计分 4,833 条。按工具和消息估算前缀，未人工添加共同前缀。
 
@@ -25,13 +25,13 @@ W1 用带输出长度的请求评估两层调度，适合前缀重复较多的�
 
 ## 使用本地 trace
 
-按[根目录说明](../README.md#使用本地-trace)准备环境。把一份输入放在 `w1/trace/`，从仓库根目录执行 `python -m w1`。命令会执行两窗回放、生成矩阵和散点图，输出到 `artifacts/w1/`。也可以直接读取外部文件。
+按[根目录说明](../README.md#使用本地-trace)准备环境。把一份输入放在 `w1/trace/`，从仓库根目录执行 `python -m w1`。命令会执行一次连续回放、生成矩阵和散点图，输出到 `artifacts/w1/`。也可以直接读取外部文件。
 
 ```bash
 python -m w1 --trace /path/to/requests.json.gz --workers 4
 ```
 
-默认按原始日志首条记录的 `__time__`（秒）或标准输入首条记录的 `arrival_ms` 向下对齐到窗口边界。请求的到达时刻仍取各自的就绪时间。日志时间无序或需要固定区间时，请传入 `--start-ms`。
+默认按原始日志首条记录的 `__time__`（秒）或标准输入首条记录的 `arrival_ms` 向下对齐到 10 分钟分区边界（窗口短于 10 分钟时按窗口长度对齐）。请求的到达时刻仍取各自的就绪时间。日志时间无序或需要固定区间时，请传入 `--start-ms`。
 
 大型原始日志可用 `--index` 指定行索引以加速筛选。使用默认目录时会自动检测 `w1/trace/index/requests.jsonl.gz`。索引每行含 `source_line`（从 1 起）、`model`、`status`、`request_id`、`ready_ms`、`input_tokens` 和 `output_tokens`。程序核对选中行与原日志是否相符。没有索引时会流式扫描文件。
 
@@ -42,13 +42,13 @@ python -m w1 --trace /path/to/requests.json.gz --workers 4
 ```bash
 python -m tools.demo
 python -m w1.run --trace artifacts/demo/w1.jsonl --start-ms 0 \
-  --window-ms 30000 --warmup-ms 6000 --workers 2 \
+  --window-ms 60000 --warmup-ms 6000 --workers 2 \
   --timing-dir artifacts/demo/timing --output artifacts/demo/w1
 python -m metrics.report --results artifacts/demo/w1/results.json --output artifacts/demo/w1
 python -m w1.plot --results artifacts/demo/w1/results.json --output artifacts/demo/w1
 ```
 
-正式实验先[生成 Frontier 计时表](../simulator/frontier/README.md)，将 `--timing-dir` 改为 `artifacts/timing`，换用自己的请求文件、起点和输出目录。默认连续取两个 600,000 ms 窗口，各自从空缓存开始，前 120,000 ms 预热。窗口左闭右开，每窗预热后都需要有请求。检测到 `c++` 时启用 C++17 页缓存，可加 `--python-pool` 使用纯 Python。单元测试用 `python -m unittest w1.test_replay`。
+正式实验先[生成 Frontier 计时表](../simulator/frontier/README.md)，将 `--timing-dir` 改为 `artifacts/timing`，换用自己的请求文件、起点和输出目录。默认连续取一个左闭右开的 1,200,000 ms 窗口，仅前 120,000 ms 预热。全程共用一份前缀索引，缓存、排队和解码状态在中点延续。原 trace 的 6,057 条请求中计分 5,449 条。`--rate 0.8` 将到达间隔和计时区间乘以 1.25，保留全部请求。指定 `--windows 2` 恢复两段各 600,000 ms、独立预热的旧回放。若另设 `--window-ms`，它表示每段时长。检测到 `c++` 时启用 C++17 页缓存，可加 `--python-pool` 使用纯 Python。单元测试用 `python -m unittest w1.test_replay`。
 
 ## 输入
 
@@ -77,6 +77,6 @@ UTF-8 JSONL 或 `.jsonl.gz`，每行一条请求。按 `arrival_ms`、`request_i
 
 每步合计最多 8,192 token。先为活跃 decode 请求各留一个 token，默认将剩余预算用于一条请求的未命中输入。启用 [原生多条 Prefill](../simulator/README.md#多请求-prefill-组批) 后会继续装入队列中的请求，最后一条可跨步执行。服务层和引擎层 Cache 命中权重分别为 10 和 20。每引擎最多 32 条活跃请求，常规连续批处理最多同时准入 4 条待处理的 prefill。
 
-`results.json` 记录 8 种路由 × 11 种引擎策略 × 10 个种子的逐窗结果。每个种子先合并两窗样本再取分位数，报告对种子取均值。延迟按计分期内到达的请求统计至排空，吞吐按计分期内完成的请求统计。KV 复用率为实际复用的输入 token 数除以总输入 token 数。SLO 要求 TTFT ≤ 2 秒、TPOT ≤ 100 毫秒，单 token 输出只判 TTFT。
+`results.json` 记录 8 种路由 × 11 种引擎策略 × 10 个种子的逐窗结果。每个种子用全部计分请求取分位数，报告对种子取均值。延迟按计分期内到达的请求统计至排空，吞吐按计分期内完成的请求统计。KV 复用率为实际复用的输入 token 数除以总输入 token 数。SLO 要求 TTFT ≤ 2 秒、TPOT ≤ 100 毫秒，单 token 输出只判 TTFT。
 
 `summary.csv` 和 `report.md` 展示全部组合，沿用固定排名范围，排除 HRW 行及 Multi、PD、Stage 列。P90 散点图仅绘制其余 56 组并导出 PDF、PNG 和坐标。绘图需要计分请求中至少一条输出超过一个 token。

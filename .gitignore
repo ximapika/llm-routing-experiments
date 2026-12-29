@@ -38,7 +38,7 @@ workloads/
 *.xlsx
 *.html
 
-# Publish only the two A100 snapshots and the portable calibration inputs.
+# Publish only aggregate A100 snapshots and portable calibration inputs.
 !/results/a100/
 !/results/a100/README.md
 !/results/a100/w[12]/
@@ -51,6 +51,20 @@ workloads/
 !/results/a100/w[12]/*-p90.pdf
 !/results/a100/w2/by_length.csv
 !/results/a100/w2/sampling.csv
+!/results/a100/single-window/
+!/results/a100/single-window/README.md
+!/results/a100/single-window/w[12]/
+!/results/a100/single-window/w[12]/report.md
+!/results/a100/single-window/w[12]/metrics.json
+!/results/a100/single-window/w[12]/summary.csv
+!/results/a100/single-window/w[12]/matrices.csv
+!/results/a100/single-window/w[12]/latency_p90.csv
+!/results/a100/single-window/w[12]/paired.csv
+!/results/a100/single-window/w[12]/*-p90.png
+!/results/a100/single-window/w[12]/*-p90.pdf
+!/results/a100/single-window/w1/sampling_check.csv
+!/results/a100/single-window/w2/by_length.csv
+!/results/a100/single-window/w2/sampling.csv
 !/simulator/frontier/profiles/a100/index.json
 !/simulator/frontier/profiles/a100/reference.json
 !/simulator/frontier/profiles/a100/training.tar.xz

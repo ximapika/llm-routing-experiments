@@ -64,11 +64,34 @@ class WindowTests(unittest.TestCase):
                            output_tokens=100 if arrival == 0 else 3, block_hashes=list(range(n // 16)),
                            user_id="u", session_id="s")
                 f.write(json.dumps(row) + "\n")
-        self.windows = load_windows(self.path, 0, 10_000, 1000)
+        self.windows = load_windows(self.path, 0, 10_000, 1000, windows=2)
 
     def replay(self, window, native=False):
         return run_window(*self.windows[window], "user_weighted", "sticky-session-batching", 7, native,
                           timing_dir=self.timing, warmup_ms=1000)
+
+    def test_single_window_keeps_prefixes_and_scores_through_midpoint(self):
+        with gzip.open(self.path, "wt", encoding="utf-8") as f:
+            for at, key in [(0, "a"), (120_000, "b"), (600_000, "b"),
+                            (720_000, "a"), (1_200_000, "outside")]:
+                row = dict(request_id=str(at), arrival_ms=at, input_tokens=33, output_tokens=3,
+                           block_hashes=[key, "tail"], user_id="u", session_id="s")
+                print(json.dumps(row), file=f)
+        [(rows, meta)] = load_windows(self.path, 0)
+        self.assertEqual([r.arrival_ms for r in rows], [0, 120_000, 600_000, 720_000])
+        self.assertEqual(meta["end_ms"], 1_200_000)
+        self.assertEqual(meta["scored_requests"], 3)
+        self.assertNotEqual(rows[0].pages, rows[1].pages)
+        self.assertEqual(rows[1].pages, rows[2].pages)
+        self.assertEqual(rows[0].pages, rows[3].pages)
+        result, _ = run_window(rows, meta, "user_weighted", "sticky-session-batching", 7,
+                               False, timing_dir=self.timing)
+        self.assertEqual(result["counts"]["cached"], 64)
+
+    def test_window_count_and_explicit_duration(self):
+        self.assertEqual(load_windows(self.path, 0, 10_000, 1000), self.windows[:1])
+        with self.assertRaisesRegex(ValueError, "windows"):
+            load_windows(self.path, 0, windows=0)
 
     def test_scale_preserves_phase_and_original_clock(self):
         from w1.run import scale_arrivals
