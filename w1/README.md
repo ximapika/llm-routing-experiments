@@ -4,7 +4,7 @@ W1 用带输出长度的请求评估两层调度，适合前缀重复较多的�
 
 ## A100 单窗口结果
 
-[80% KV 前缀抽样的 88 个组合](../results/a100/single-window/w1-kv80/report.md) · [W1 DRAM 容量对比](../results/a100/single-window/w1-kv80-dram/report.md) · [完整矩阵](../results/a100/single-window/w1-kv80/matrices.csv) · [GPU KV 超限图](../results/a100/single-window/w1-kv80/gpu-kv-over.png) · [与 0.8× 缩放对比](../results/a100/single-window/w1-kv80/vs_rate.csv)
+[80% KV 前缀抽样的 88 个组合](../results/a100/single-window/w1-kv80/report.md) · [W1 DRAM 容量对比](../results/a100/single-window/w1-kv80-dram/report.md) · [W1 512 GiB 短窗对比](../results/a100/single-window/w1-kv80-15min/report.md) · [完整矩阵](../results/a100/single-window/w1-kv80/matrices.csv) · [GPU KV 超限图](../results/a100/single-window/w1-kv80/gpu-kv-over.png) · [与 0.8× 缩放对比](../results/a100/single-window/w1-kv80/vs_rate.csv)
 
 在 10 份样本、每份 10 个调度种子下，Cache × Cache 的平均 TTFT P90 为 1.965 秒，TPOT P90 为 40.63 ms/token，均为可比组合中最低。100 次 CPU 模拟中有 14 次超过 GPU KV 容量。
 
