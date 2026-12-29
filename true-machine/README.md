@@ -28,7 +28,7 @@
 | burst-Cache-Cache | 前 18 条间隔 5 ms，另 6 条在 1 秒采样边界后到达，覆盖排队、动态组批、单 token 完成和上报 |
 | burst-Weighted-Fixed | 复用同一组到达计划、输入、输出长度和种子，换用独立的 service 策略和共享队列准入 |
 
-[compare.py](compare.py) 先从原始上报独立复算每一步的活跃请求、上下文增长、准入量、命中和输出总量。对默认两组策略，[audit.py](audit.py) 固定实测事件时间，从零重建采样、前缀估计、评分抽签、排队和准入，并逐次核对服务与引擎。然后按调度器实际记录的到达时刻做独立 Frontier 回放，两层策略重新选择目的地，不锁定真机路径。最后在可表示的实测批次上单独对比单步计时。原 W1 接口一个计算步最多接收一条 Prefill，多条并发 Prefill 的步骤单列，不强行合并。诊断用的步开始时间由收包时间减去该步实测时长估算。单步对照时，如果一个引擎在本组的第一步是纯 Prefill，就按空闲启动处理。后续按 500 ms 间隔判定。
+[compare.py](compare.py) 先从原始上报独立复算每一步的活跃请求、上下文增长、准入量、命中和输出总量。对默认两组策略，[audit.py](audit.py) 固定实测事件时间，从零重建采样、前缀估计、评分抽签、排队和准入，并逐次核对服务与引擎。然后按调度器实际记录的到达时刻做独立 Frontier 回放，两层策略重新选择目的地，不锁定真机路径。最后按实测批次逐步对比单步计时，包括多条 Prefill。每条请求单独传入新增长度和已有 KV 长度。诊断用的步开始时间由收包时间减去该步实测时长估算。单步对照时，如果一个引擎在本组的第一步是纯 Prefill，就按空闲启动处理。后续按 500 ms 间隔判定。
 
 TTFT 是到达到首 token 的时间。TPOT 是从首 token 到结束的时间除以输出数减一，排除单 token 请求。分位数按最近秩，KV 复用率是已复用输入 token 总数除以总输入数。相对偏差为模拟值除以实测值减一。每组都运行到排空。单次小样本只作功能和量级校验。
 
@@ -73,6 +73,6 @@ export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1 NUMEXPR_NUM_TH
 "$FIT_PY" -B true-machine/plot.py true-machine/runs/check01
 ```
 
-结果写入 `paired/`。图以真机延迟为横轴，模拟延迟为纵轴，导出 PNG、PDF 及 SVG。其中 `summary.json` 是对照摘要，`*-jobs.csv` 是逐请求落点和延迟，`*-steps.csv` 是按实际批次的计时检查，`native_fit.json` 与 `consistency.json` 保留拟合和数值核验。默认使用上一轮 H20 的等价加速求值，启动时与 94 层原生预测交叉验证。加 `--strict` 可逐形状调用全层原生接口。
+默认独立回放采用串行 Prefill，结果写入 `paired/`。为 `compare.py` 和 `plot.py` 同时追加 `--multi-prefill` 即可使用多请求组批，输出目录为 `paired-multi/`。独立回放的 `steps[].prefills` 记录每条输入的 ID、当前新增长度、已有长度和是否为最后一块。图以真机延迟为横轴，模拟延迟为纵轴，导出 PNG、PDF 及 SVG。其中 `summary.json` 是对照摘要，`*-jobs.csv` 是逐请求落点和延迟，`*-steps.csv` 是按实际批次的计时检查，`native_fit.json` 与 `consistency.json` 保留拟合和数值核验。默认使用上一轮 H20 的等价加速求值，启动时与 94 层原生预测交叉验证。加 `--strict` 可逐形状调用全层原生接口。
 
 若启动时使用 `REPEATS=3`，给 `compare.py` 追加 `--repeats 3`。再分别用 `plot.py --index 1`、`--index 2`、`--index 3` 画各轮图，或用 `--index 0` 叠加所有轮次。相同请求在不同重复中会有多个点。

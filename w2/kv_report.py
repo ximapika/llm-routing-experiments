@@ -119,8 +119,11 @@ def collect(source, output, seeds, reference=None):
                         or w["scored_input_tokens"] != profile["all"]["input_tokens"]
                         or any(w[b] != profile[b]["requests"] for b in sweep.bands)):
                     raise ValueError("Window counts disagree with sampling audit")
+            timing_keys = (("timing_backend", "gpu", "reference_sha256", "interpolation")
+                           if data.get("timing_backend") == "frontier_native" else
+                           ("timing_sha256", "device_sha256", "mixed_sha256"))
             settings = [data[k] for k in ("mode", "config", "length_routing", "frontier_commit",
-                        "timing_sha256", "device_sha256", "mixed_sha256", "window_ms", "warmup_ms")]
+                        *timing_keys, "window_ms", "warmup_ms")]
             settings += [sampling["denominator"], audit["candidates"], audit["original"],
                          [w["start_ms"] for w in data["windows"]]]
             if common is not None and settings != common:

@@ -1,4 +1,4 @@
-"""Bridge the pure prefill and decode tables to the C++ replay kernel."""
+"""Bridge native Frontier step callbacks and legacy tables to the C++ replay kernel."""
 import ctypes as ct
 from functools import lru_cache
 
@@ -13,6 +13,8 @@ def _fields(kind, names):
 
 _Predict = ct.CFUNCTYPE(ct.c_int, ct.c_int, ct.c_int, ct.c_int,
                        ct.POINTER(ct.c_double), ct.POINTER(ct.c_double))
+_PredictBatch = ct.CFUNCTYPE(ct.c_int, ct.c_int, ct.POINTER(ct.c_int), ct.POINTER(ct.c_int),
+                            ct.c_int, ct.POINTER(ct.c_double), ct.POINTER(ct.c_double))
 
 
 class _Grid(ct.Structure):
@@ -21,7 +23,7 @@ class _Grid(ct.Structure):
                 _fields(ct.POINTER(ct.c_int), "q c kv") +
                 _fields(ct.POINTER(ct.c_double), "prefill idle device_prefill device_idle "
                                                  "step device_step") +
-                [("predict", _Predict)])
+                [("predict", _Predict), ("predict_batch", _PredictBatch)])
 
 
 @lru_cache(maxsize=1)
@@ -29,6 +31,7 @@ def _grid(timing_dir=None):
     model = make_clock(timing_dir)
     if isinstance(model, NativeClock):
         grid = _Grid(0, 0, 0, CHUNK, PAGE, LINEAR, ATTN, LOGITS)
+        grid.clock = model
         def predict(q, c, idle, wall, device):
             try:
                 wall[0], device[0] = model.predict_step(q, c, (), bool(idle))
@@ -37,6 +40,16 @@ def _grid(timing_dir=None):
                 grid.failure = exc
                 return 0
         grid.predict = _Predict(predict)
+        if model.source.predict_batch is not None:
+            def predict_batch(count, q, c, idle, wall, device):
+                try:
+                    prefills = tuple(zip(q[:count], c[:count]))
+                    wall[0], device[0] = model.predict_batch(prefills, (), bool(idle))
+                    return 1
+                except BaseException as exc:
+                    grid.failure = exc
+                    return 0
+            grid.predict_batch = _PredictBatch(predict_batch)
         return model, grid
     device = Meter(model)
     p, d = model.prefill, device.prefill

@@ -1,5 +1,6 @@
 """Optional native page loops for the W1 matrix. Reference: frontier_cache.PagePool."""
 from array import array
+from collections import deque
 import ctypes as ct
 import os
 from functools import lru_cache
@@ -36,7 +37,8 @@ def build():
     lib.pool_free.restype = None
     lib.pool_idle.argtypes = [ptr]
     lib.pool_evict.argtypes = [ptr, ct.c_int]
-    for fun in (lib.pool_peek, lib.pool_reserve, lib.pool_publish, lib.pool_release):
+    lib.pool_peek.argtypes = [ptr, ptr, ct.c_int, ct.c_int]
+    for fun in (lib.pool_reserve, lib.pool_publish, lib.pool_release, lib.pool_pinned_in):
         fun.argtypes = [ptr, ptr, ct.c_int]
     return lib
 
@@ -57,6 +59,7 @@ class MatrixPool:
     def __init__(self, tokens):
         self.capacity = tokens // PAGE
         self.private = self.reserved = self.peak = self.evictions = self._resident = 0
+        self._reservations = deque()
         self._lib = build()
         self._handle = self._lib.pool_new(0)
         if not self._handle:
@@ -74,11 +77,15 @@ class MatrixPool:
     def idle(self):
         return range(self._lib.pool_idle(self._handle))
 
-    def peek(self, req):
+    def peek(self, req, *, scheduled=False):
         ids = _ids(req)
         address, size = ids.buffer_info()
         n = min(size, (req.input_tokens - 1) // PAGE)
-        return self._lib.pool_peek(self._handle, address, n) * PAGE
+        return self._lib.pool_peek(self._handle, address, n, scheduled) * PAGE
+
+    def pinned_in(self, req):
+        ids = _ids(req)
+        return self._lib.pool_pinned_in(self._handle, *ids.buffer_info())
 
     def trim(self):
         used = self._resident + self.private + self.reserved
@@ -93,21 +100,23 @@ class MatrixPool:
             self.peak = used
 
     def reserve(self, req):
-        if self.reserved:
-            raise RuntimeError("overlapping prefills on a serial engine")
         ids = _ids(req)
         missing = self._lib.pool_reserve(self._handle, *ids.buffer_info())
         if missing < 0:
             raise PoolOverflow("unsupported page id or allocation failure")
-        self.reserved = missing + int(bool(req.input_tokens % PAGE))
+        missing += int(bool(req.input_tokens % PAGE))
+        self._reservations.append((req, missing))
+        self.reserved += missing
         self.trim()
 
     def publish(self, req):
+        if not self._reservations or self._reservations[0][0] is not req:
+            raise RuntimeError("prefills must publish in reservation order")
         ids = _ids(req)
         self._resident = self._lib.pool_publish(self._handle, *ids.buffer_info())
         if self._resident < 0:
             raise RuntimeError("publishing an unreserved page")
-        self.reserved = 0
+        self.reserved -= self._reservations.popleft()[1]
 
     def release(self, req):
         ids = _ids(req)

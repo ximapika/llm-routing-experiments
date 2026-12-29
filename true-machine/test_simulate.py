@@ -21,6 +21,18 @@ def request(i, at, n=512, out=4):
 
 
 class SimulateTest(unittest.TestCase):
+    def test_capture_preserves_multi_prefill_request_boundaries(self):
+        model = replace(self.model, predict_batch=lambda *args: (20., 18.))
+        cfg = replace(self.cfg, multi_prefill=True, engines_per_service=1,
+                      policy=replace(self.cfg.policy, weights=(1., 1e-6)))
+        rows = [request(0, 0, 16), request(1, 0, 32)]
+        trial = simulate(cfg, "weighted", "fixed-continuous-batching", 7, rows, model)
+        first = trial["steps"][0]
+        self.assertEqual(first["q"], 32)
+        self.assertEqual([(p["request_id"], p["q"], p["c"]) for p in first["prefills"]],
+                         [("0", 16, 0), ("1", 16, 16)])
+        self.assertEqual(trial["timing"]["multi_prefill_steps"], 1)
+
     cfg = Config(policy=PolicyConfig(weights=(1., 1.), revised=True,
                                     estimated=True, reported=True, report_delay_ms=1.),
                  engines_per_service=2, cache_tokens=629824)

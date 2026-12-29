@@ -7,9 +7,7 @@ from dataclasses import asdict, replace
 from functools import lru_cache, partial
 from itertools import product
 import json
-import multiprocessing
 from pathlib import Path
-import tempfile
 
 import numpy as np
 
@@ -17,10 +15,9 @@ from simulator import matrix as mx
 from simulator.modes import DIAGNOSTICS, add_options, progress, scenarios
 from simulator.constants import CHUNK
 from simulator.efficiency import Meter
-from simulator.frontier.time import DEFAULT_TIMING_DIR, timing_metadata
 from simulator.prefill.grid import _grid
-from simulator.prefill.replay import Usage, compile_kernel, open_kernel, pack, replay as replay_prefill
-from tools.experiment import check_timing, report_results
+from simulator.prefill.replay import Usage, compile_kernel, open_kernel, pack, replay as replay_prefill, temporary_kernel
+from tools.experiment import replay_context, replay_metadata, replay_timing, report_results
 from .workload import LONG, SHORT, Spec, add_arguments, load, resolve_trace, source_info
 
 SERVICES = 9
@@ -86,6 +83,10 @@ def score(data, jobs, stats, spec, meter, config=CONFIG):
     if not eff['gpu_util_pct'] <= 100*stats.busy/(engines*spec.scored_ms)+1e-6 <= 100.00001:
         raise ValueError("GPU utilization exceeds engine occupancy")
     timing = {k: getattr(stats, k) for k,_ in Usage._fields_[3:] if k not in DIAGNOSTICS}
+    if not config.multi_prefill:
+        for k in ("prefill_steps", "multi_prefill_steps", "max_prefill_batch", "peak_pinned_tokens",
+                  "same_step_reused_tokens", "same_step_hits"):
+            timing.pop(k, None)
     timing.update(mixed_steps=0, decode_tokens=0)
     return dict(metrics=metrics(samples, counts, eff, spec.scored_ms/1000, config), counts=counts, timing=timing,
                 steals=int(np.count_nonzero(sel & (jobs["bucket"] >= 0) & (jobs["engine"] != jobs["bucket"]))),
@@ -137,20 +138,19 @@ def sweep(data, spec, workers, timing_dir, output, *, mode="legacy", config=CONF
         raise ValueError("workers must be positive")
     if len(ROUTES) != 8 or len(ENGINES) != 10:
         raise ValueError("Expected 8 routing and 10 engine policies")
-    metadata = timing_metadata(timing_dir)
+    metadata = replay_metadata(timing_dir)
     keys = list(product(ROUTES, ENGINES, SEEDS))
     # Each worker keeps only the most recent paired draws. Schedule by seed.
     order = sorted(keys, key=lambda k: k[2])
     evaluate = partial(trial, observer=observer)
-    with tempfile.TemporaryDirectory() as folder:
-        path = compile_kernel(folder)
+    with temporary_kernel() as path:
         args = (path, data, spec, timing_dir, config)
         name = f"W2 {mode}"
         if workers == 1:
             init(*args)
             results = dict(zip(order, progress(map(evaluate, order), len(order), name)))
         else:
-            with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"),
+            with ProcessPoolExecutor(workers, mp_context=replay_context(timing_dir),
                                      initializer=init, initargs=args) as pool:
                 results = dict(zip(order, progress(pool.map(evaluate, order), len(order), name)))
     profile = dict(workload="W2", mode=mode, windows=[d.meta for d in data], source=source_info(spec),
@@ -172,13 +172,13 @@ def main(*, full=False):
     add_arguments(parser)
     add_options(parser)
     parser.add_argument("--workers", type=int, default=2)
-    parser.add_argument("--timing-dir", type=Path, default=DEFAULT_TIMING_DIR)
+    parser.add_argument("--timing-dir", type=Path)
     args = parser.parse_args()
     try:
         cases = scenarios(args, CONFIG)
         args.trace, args.start_ms = resolve_trace(args.trace, args.start_ms, args.window_ms)
         spec = Spec.from_args(args)
-        check_timing(args.timing_dir, auto_fit=full)
+        timing = replay_timing(args, auto_fit=full)
         data, eligible = load(args.trace, spec, include_full=full)
     except (ValueError, FileNotFoundError) as exc:
         parser.error(str(exc))
@@ -187,7 +187,7 @@ def main(*, full=False):
         analyze_windows(data, eligible, spec, args.output, args.workers)
         del eligible
     for mode, config, output in cases:
-        sweep(data, spec, args.workers, args.timing_dir, output, mode=mode, config=config)
+        sweep(data, spec, args.workers, timing, output, mode=mode, config=config)
         print(f"Wrote {len(ROUTES)*len(ENGINES)} combinations × {len(SEEDS)} seeds to {output / 'results.json'}")
         if full:
             report_results("W2", output)

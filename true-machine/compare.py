@@ -100,6 +100,7 @@ def verify(live):
 
 def compare_steps(live, model):
     prev, samples = {}, []
+    clock = model.new_clock()
     for r in live["reports"]:
         if r["kind"] != "step":
             continue
@@ -107,14 +108,13 @@ def compare_steps(live, model):
         start = r["received_ms"] - r["step_ms"]
         ps, ds = r["prefill_ids"], r["decode_ids"]
         kind = ("multi_prefill" if len(ps)>1 else "mixed" if ps and ds else "prefill" if ps else "decode")
-        idle = kind == "prefill" and start-prev.get(lane, -1000) >= 500
+        idle = bool(ps and not ds and start-prev.get(lane, -1000) >= 500)
         prev[lane] = r["received_ms"]
         q = sum(r["scheduled"][k] for k in ps)
         c = sum(r["contexts"][k] for k in ps)
         ctx = tuple(r["contexts"][k] for k in ds)
-        # The original W1 clock API takes a single prefill per iteration.
-        # Do not conflate disjoint prefixes to force a match.
-        wall = model.predict(q,c,ctx,idle)[0] if len(ps)<=1 else None
+        parts = tuple((r["scheduled"][k], r["contexts"][k]) for k in ps)
+        wall = clock.predict_batch(parts, ctx, idle)[0]
         samples.append(dict(service=lane[0],engine=lane[1],seq=r["seq"],kind=kind,
                             q=q,c=c,decode_batch=len(ds),decode_kv=sum(ctx),real_ms=r["step_ms"],
                             predicted_ms=wall,ape=abs(100*(wall/r["step_ms"]-1)) if wall else None))
@@ -127,6 +127,8 @@ def main():
     ap.add_argument("--source", required=True, type=Path)
     ap.add_argument("--profiles", required=True, type=Path)
     ap.add_argument("--strict", action="store_true", help="call 94-layer reference for every new shape")
+    ap.add_argument("--multi-prefill", action="store_true",
+                    help="Use shared prefill steps for simulation and save to paired-multi")
     ap.add_argument("--cases",nargs="+",default=DEFAULT)
     ap.add_argument("--repeats",type=int,default=1,choices=range(1,11))
     args = ap.parse_args()
@@ -147,7 +149,7 @@ def main():
         p = load(job/f"probe-{rank}.json")
         assert p["info"] == info and p["probe"]["cached"] == {"cold":0,"repeat":8192,"shared":1024}
     assert len(uuids) == 32
-    out = job/"paired"
+    out = job/("paired-multi" if args.multi_prefill else "paired")
     out.mkdir(exist_ok=True)
     report = {}
     with TemporaryDirectory() as fit:
@@ -162,7 +164,8 @@ def main():
             case, traffic, batching = preset(name)
             live = load(path)
             cfg = config()
-            assert json.loads(json.dumps(asdict(cfg))) == live["config"]
+            # Older live captures predate the simulator-only batching flag.
+            assert json.loads(json.dumps(asdict(cfg))) == dict(live["config"], multi_prefill=False)
             assert traffic == live["traffic"] and batching == live["batching"]
             checks = verify(live)
             source, _ = build(case)
@@ -172,7 +175,8 @@ def main():
             assert sum(r.input_tokens+r.output_tokens+16 for r in requests) < min(
                 h["gpu_kv_tokens"] for h in hardware.values())
             checks["matched_given_events"] = audit_dispatch(live, requests, cfg)
-            sim = simulate(cfg, traffic, batching, live["seed"], requests, model)
+            sim = simulate(replace(cfg, multi_prefill=args.multi_prefill),
+                           traffic, batching, live["seed"], requests, model)
             save(out/path.name, sim)
             by_id = {j["request_id"]:j for j in sim["jobs"]}
             samples = compare_steps(live,model)

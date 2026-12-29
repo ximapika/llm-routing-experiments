@@ -40,6 +40,7 @@ struct Bracket {
 class Caches {
     struct Entry {
         int id, begin, end, owner, slot;
+        int64_t pinned_step = 0;
     };
     struct Pool {
         int used = 0;
@@ -48,6 +49,7 @@ class Caches {
     };
     std::vector<Pool> pools;
     std::vector<std::vector<Entry *>> holders;
+    std::vector<int64_t> scheduled;
     const int *offsets;
     const Segment *path;
     const int capacity;
@@ -55,8 +57,11 @@ class Caches {
     std::vector<int> dirty;
 
 public:
+    struct Reservations {
+        int pinned = 0, reserved = 0;
+    };
     Caches(int n, int segments, const int *o, const Segment *p, int cap, Usage &stats)
-        : pools(n), holders(segments), offsets(o), path(p), capacity(cap), usage(stats) {}
+        : pools(n), holders(segments), scheduled(segments), offsets(o), path(p), capacity(cap), usage(stats) {}
 
     void snapshot(Engine *engines, int j, int tokens) {
         for (int i : dirty) engines[i].hit = 0;
@@ -74,9 +79,18 @@ public:
         }
     }
 
-    int reserve(int i, int j, int length) {
+    // A later row of this forward can share complete blocks scheduled by
+    // earlier rows. The step ID is unique across engines. Route snapshots
+    // consult holders only, so no other arrival can see these blocks yet.
+    void offer(int j) {
+        for (int k = offsets[j]; k < offsets[j + 1]; ++k)
+            scheduled[path[k].id] = usage.prefill_steps + 1;
+    }
+
+    int reserve(int i, int j, int length, Reservations &batch) {
         auto &p = pools[i];
-        int present = 0;
+        int present = 0, shared = 0;
+        const int64_t step = usage.prefill_steps + 1;
         // Move resident ancestors to the front in reverse order to pin them
         // while the missing suffix and private partial block are reserved.
         int k = offsets[j];
@@ -84,17 +98,30 @@ public:
             auto a = p.index.find(path[k].id);
             if (a == p.index.end()) break;
             present = a->second->end;
+            if (a->second->pinned_step == step) shared += present - a->second->begin;
         }
+        int available = present;
+        for (int h = offsets[j]; h < offsets[j + 1] && scheduled[path[h].id] == step; ++h)
+            available = std::max(available, path[h].depth);
+        const int extra = ((length + 15) / 16) * 16 - available * block;
+        const int pinned = batch.pinned + extra + (present - shared) * block;
+        if (pinned > capacity) {
+            if (batch.pinned) return -1;  // defer this FIFO suffix until the next step
+            throw std::runtime_error("prompt larger than KV pool");
+        }
+        batch.pinned = pinned;
+        batch.reserved += extra;
+        usage.peak_pinned_tokens = std::max<int64_t>(usage.peak_pinned_tokens, pinned);
         while (k > offsets[j]) {
             auto a = p.index.at(path[--k].id);
+            a->pinned_step = step;
             p.lru.splice(p.lru.begin(), p.lru, a);
         }
-        int extra = ((length + 15) / 16) * 16 - present * block;
-        if (length > capacity) throw std::runtime_error("prompt larger than KV pool");
-        while (p.used * block + extra > capacity) {
+        while (p.used * block + batch.reserved > capacity) {
             auto &old = p.lru.back();
+            if (old.pinned_step == step) throw std::runtime_error("attempt to evict live KV");
             int evict =
-                std::min(old.end - old.begin, (p.used * block + extra - capacity + block - 1) / block);
+                std::min(old.end - old.begin, (p.used * block + batch.reserved - capacity + block - 1) / block);
             old.end -= evict;
             p.used -= evict;
             usage.evicted_blocks += evict;
@@ -107,8 +134,13 @@ public:
                 p.lru.pop_back();
             }
         }
-        usage.peak_tokens = std::max<int64_t>(usage.peak_tokens, p.used * block + extra);
-        return std::min(present, (length - 1) / block) * block;
+        usage.peak_tokens = std::max<int64_t>(usage.peak_tokens, p.used * block + batch.reserved);
+        const int cap = (length - 1) / block;
+        const int reused = std::min(available, cap) * block;
+        const int additional = reused - std::min(present, cap) * block;
+        usage.same_step_reused_tokens += additional;
+        usage.same_step_hits += additional > 0;
+        return reused;
     }
 
     void publish(int i, int j) {
@@ -157,16 +189,20 @@ class Replay {
 
     int complete(int index) {
         auto &e = engines[index];
-        int j = e.prefills.front();
-        cache.publish(index, j);
+        int uncached = 0;
+        for (int k = 0; k < e.finishing; ++k) {
+            int j = e.prefills.front();
+            cache.publish(index, j);
+            e.prefills.pop_front();
+            e.prefill_tokens -= in[j].input;
+            e.tokens -= in[j].input;
+            out[j].first = now;
+            if (cfg.traffic == Balanced) uncached += in[j].input - out[j].reused;
+        }
         e.last_end = now;
-        e.prefills.pop_front();
-        e.prefill_tokens -= in[j].input;
-        e.tokens -= in[j].input;
-        out[j].first = now;
         if (e.running()) ready.push_back(index);
         else if (cfg.policy == PD) admission.emptied(index, now);
-        return cfg.traffic == Balanced ? in[j].input - out[j].reused : 0;
+        return uncached;
     }
 
     void arrive(int j) {
@@ -227,14 +263,72 @@ class Replay {
         }
     }
 
-    // With no decoders, neither admission nor prefix visibility changes
-    // between consecutive chunks of a prompt. Account for each chunk while
-    // keeping just its final completion event in the scheduler heap.
-    void launch(int index) {
+    double work(int q, int c, bool final) const {
+        return g.linear * q + g.attention * (double(q) * c + q * (q + 1) / 2) +
+               (final ? g.logits : 0.);
+    }
+
+    void account(Engine &e, double at, double ms, double device, double flops,
+                 int count, int tokens) {
+        if (!(ms > 0 && std::isfinite(ms) && device >= 0 && device <= ms + 1e-8))
+            throw std::runtime_error("invalid chunk latency");
+        double overlap = std::max(0., std::min(at + ms, cfg.stop) - std::max(at, cfg.start));
+        if (overlap > 0) {
+            usage.device += overlap / ms * device;
+            usage.flops += overlap / ms * flops;
+            e.busy += overlap;
+        }
+        usage.prefill_tokens += tokens;
+        usage.prefill_chunks += count;
+        ++usage.prefill_steps;
+        usage.multi_prefill_steps += count > 1;
+        usage.max_prefill_batch = std::max<int64_t>(usage.max_prefill_batch, count);
+    }
+
+    // Share complete blocks within this pass. Routing sees a new prefix only
+    // at completion. Arrivals during a full chunk can join a later tail step.
+    void launch_batch(int index) {
         auto &e = engines[index];
+        Caches::Reservations pins;
+        int q[32], c[32], count = 0, left = g.chunk;
+        const int limit = std::min({32, cfg.max_requests, e.running()});
+        double flops = 0.;
+        e.finishing = 0;
+        for (; count < limit && left; ++count) {
+            const int j = e.prefills[count], length = in[j].input;
+            const int reused = cache.reserve(index, j, length, pins);
+            if (reused < 0) break;
+            if (!e.partial_context) {
+                out[j].prefill_start = now;
+                out[j].reused = reused;
+            }
+            c[count] = e.partial_context ? e.partial_context : reused;
+            q[count] = std::min(left, length - c[count]);
+            left -= q[count];
+            const int end = c[count] + q[count];
+            const bool final = end == length;
+            flops += work(q[count], c[count], final);
+            e.finishing += final;
+            e.partial_context = final ? 0 : end;
+            if (final && left && count + 1 < limit) cache.offer(j);
+        }
+        double ms = 0., device = 0.;
+        const bool idle = now - e.last_end >= 500;
+        if (!count || g.predict_batch(count, q, c, idle, &ms, &device) != 1)
+            throw std::runtime_error("Frontier batch predictor failed");
+        account(e, now, ms, device, flops, count, g.chunk - left);
+        events.emplace(now + ms, index);
+    }
+
+    // Serial compatibility mode can collapse all chunks into one event.
+    void launch(int index) {
+        if (cfg.multi_prefill) return launch_batch(index);
+        auto &e = engines[index];
+        e.finishing = 1;
         const int j = e.prefills.front(), length = in[j].input;
         out[j].prefill_start = now;
-        int c = out[j].reused = cache.reserve(index, j, length);
+        Caches::Reservations pins;
+        int c = out[j].reused = cache.reserve(index, j, length, pins);
         double at = now;
         while (c < length) {
             int q = std::min(g.chunk, length - c);
@@ -253,20 +347,9 @@ class Replay {
                 ms = value(idle ? g.idle : g.prefill);
                 device = value(idle ? g.device_idle : g.device_prefill);
             }
-            if (!(ms > 0 && std::isfinite(ms) && device >= 0 && device <= ms + 1e-8))
-                throw std::runtime_error("invalid chunk latency");
-            double overlap = std::max(0., std::min(at + ms, cfg.stop) - std::max(at, cfg.start));
-            if (overlap > 0) {
-                double work = g.linear * q + g.attention * (double(q) * c + q * (q + 1) / 2) +
-                              (c + q == length ? g.logits : 0.);
-                usage.device += overlap / ms * device;
-                usage.flops += overlap / ms * work;
-                e.busy += overlap;
-            }
+            account(e, at, ms, device, work(q, c, c + q == length), 1, q);
             at += ms;
             c += q;
-            usage.prefill_tokens += q;
-            ++usage.prefill_chunks;
         }
         events.emplace(at, index);
     }
@@ -293,7 +376,7 @@ public:
                 auto [when, index] = events.top();
                 events.pop();
                 uncached[index / n] += complete(index);
-                retry[index / n] = true;
+                if (engines[index].finishing) retry[index / n] = true;
             }
             for (int s = 0; s < services; ++s) {
                 if (!retry[s] && !admission.due(s, now)) continue;
@@ -328,6 +411,8 @@ extern "C" int replay(int count, const Input *inputs, Job *jobs, const Settings 
                       int segments, const int *offsets, const Segment *path, Usage *usage, char *error,
                       int capacity) {
     try {
+        if (cfg->multi_prefill && !grid->predict_batch)
+            throw std::invalid_argument("missing Frontier batch predictor");
         if (cfg->services < 2 || cfg->services > max_services || cfg->engines < 1)
             throw std::invalid_argument("invalid replay topology");
         for (int j = 0; j < count; ++j) {

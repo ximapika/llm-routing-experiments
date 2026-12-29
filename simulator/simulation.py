@@ -32,8 +32,12 @@ class Config:
     steal_after: int = 2
     slo_ttft_ms: float = 2000
     slo_tpot_ms: float = 100
+    # This is an engine execution option, independent of the routing policy.
+    multi_prefill: bool = False
 
     def __post_init__(self):
+        if not isinstance(self.multi_prefill, bool) or (self.multi_prefill and self.request_limit > 32):
+            raise ValueError("multi_prefill requires a boolean flag and at most 32 concurrent requests")
         if (min(self.engines_per_service, self.request_limit, self.token_limit) < 1
                 or min(self.cache_tokens, self.steal_after) < 0
                 or not all(math.isfinite(s) and s > 0 for s in (self.slo_ttft_ms, self.slo_tpot_ms))):
@@ -187,9 +191,13 @@ class Replay:
             # Complete all kernels first. Queue heads already waiting get priority.
             while events and events[0][0] == now:
                 _, index, steps = heapq.heappop(events)
-                if (self.traffic == "cache_aware_balanced" and not observations.meter and not steps
-                        and getattr(engines[index], "prefill_final", True)):
-                    observe_prefill(self.route_state, now, engines[index].prefills[0])
+                if self.traffic == "cache_aware_balanced" and not observations.meter and not steps:
+                    engine = engines[index]
+                    completed = getattr(engine, "finishing_prefills", None)
+                    if completed is None:
+                        completed = (engine.prefills[0],) if getattr(engine, "prefill_final", True) else ()
+                    for job in completed:
+                        observe_prefill(self.route_state, now, job)
                 engines[index].complete(now, steps)
             for service in self.services:
                 service.drain(now)

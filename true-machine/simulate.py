@@ -66,7 +66,7 @@ def load_model(work_dir, *, profiles, source, accelerated=False):
             native_graph.sources.dump(work / "consistency.json", checks)
             predict = fast_routed.make_predict(pred)
         native_graph.sources.dump(work / "native_fit.json", details)
-        return NativeTiming(predict, gpu="H20")
+        return NativeTiming.from_frontier(pred, gpu="H20", predict=predict)
     finally:
         # The calibration loader imports sibling scripts by bare module name.
         # Keep project code first and retain Frontier only for lazy imports.
@@ -135,7 +135,7 @@ def simulate(cfg, traffic, batching, seed, requests, model, *, warmup_ms=0, end_
 
     All times in jobs and steps use milliseconds relative to the trial origin.
     The input list order resolves simultaneous arrivals. W1's original event
-    loop, placements, admission, serial prefill and decode batching are used.
+    loop, placements and admission are used with cfg.multi_prefill.
     """
     if not isinstance(model, NativeTiming) or model.gpu != "H20":
         raise TypeError("Expected H20 NativeTiming from load_model()")
@@ -161,20 +161,27 @@ def simulate(cfg, traffic, batching, seed, requests, model, *, warmup_ms=0, end_
         if wall != cost or span not in (0, 1):
             raise RuntimeError("Expected a single matching native step")
         jobs = engine.decoders
-        q, c = (0, 0) if span else engine.chunk[:2]
+        parts = engine.prefill_parts
+        q = sum(part[0] for part in parts)
+        c = sum(part[1] for part in parts)
         idle = bool(q and not jobs and (engine.last_end is None or now-engine.last_end >= 500))
         steps.append(dict(
             service=sid, engine=eid, start_ms=now, wall_ms=wall, device_ms=device,
             q=q, c=c, idle=idle, contexts=[j.req.input_tokens + j.generated - 1 for j in jobs],
-            prefill_id=engine.prefills[0].req.request_id if q else None,
-            prefill_final=bool(q and engine.prefill_final), decode_ids=[j.req.request_id for j in jobs]))
+            prefill_id=engine.prefills[0].req.request_id if len(parts) == 1 else None,
+            prefill_final=bool(len(parts) == 1 and parts[0][2]), decode_ids=[j.req.request_id for j in jobs]))
+        if cfg.multi_prefill:
+            steps[-1]["prefills"] = [
+                dict(request_id=j.req.request_id, q=query, c=prior, final=done)
+                for j, (query, prior, done) in zip(engine.prefills, parts)]
 
     clock.observe_launch = observe
     jobs = [_job(j) for j in sim.run(requests, 0, stop, warmup_ms, single_step=True)]
     if (len(steps) != clock.counters["frontier_steps"]
             or sum(s["q"] for s in steps) != sum(j["input_tokens"] - j["reused"] for j in jobs)
             or sum(len(s["contexts"]) for s in steps) != sum(r.output_tokens - 1 for r in requests)
-            or sum(s["prefill_final"] for s in steps) != len(jobs)
+            or sum(sum(p["final"] for p in s["prefills"]) if cfg.multi_prefill else s["prefill_final"]
+                   for s in steps) != len(jobs)
             or any(e.cache.private or e.cache.reserved or len(e.cache.idle) != len(e.cache.refs)
                    or e.cache.peak > e.cache.capacity for e in engines)):
         raise RuntimeError("Native replay accounting or cache drain failed")

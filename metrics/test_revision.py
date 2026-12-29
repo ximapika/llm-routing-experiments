@@ -20,6 +20,17 @@ def cases(*flags):
 
 
 class RevisionTests(TestCase):
+    def test_native_batch_is_an_engine_setting(self):
+        from simulator.constants import DRAM_PAGES, PAGE
+        with self.assertRaisesRegex(ValueError, "a100-fit-work"):
+            cases("--multi-prefill")
+        common = ("--mode", "e3", "--a100-fit-work", "fit")
+        serial = cases(*common)[0][1]
+        batched = cases(*common, "--multi-prefill")[0][1]
+        self.assertEqual(asdict(batched), dict(asdict(serial), multi_prefill=True))
+        self.assertEqual(batched.token_limit, 322816)
+        self.assertEqual(batched.cache_tokens, 322816 + DRAM_PAGES * PAGE)
+
     def test_modes_and_output(self):
         self.assertEqual(cases(), [("legacy", CONFIG, Path("out"))])
         modes = cases("--mode", "all", "--service-order", "1", "1", "2")

@@ -70,6 +70,19 @@ class WindowTests(unittest.TestCase):
         return run_window(*self.windows[window], "user_weighted", "sticky-session-batching", 7, native,
                           timing_dir=self.timing, warmup_ms=1000)
 
+    def test_scale_preserves_phase_and_original_clock(self):
+        from w1.run import scale_arrivals
+        scaled, warm = scale_arrivals(self.windows, 1000, .8)
+        self.assertEqual(warm, 1250)
+        self.assertEqual(scaled[1][1]["source_start_ms"], 10000)
+        self.assertEqual(scaled[1][1]["end_ms"], 12500)
+        self.assertEqual([r.arrival_ms for r in scaled[1][0]], [0, 1250])
+        self.assertEqual([r.arrival_ms for r in self.windows[1][0]], [10000, 11000])
+        for rows, meta in scaled:
+            self.assertEqual(sum(r.arrival_ms >= warm for r in rows), meta["scored_requests"])
+        with self.assertRaises(ValueError):
+            scale_arrivals(self.windows, 1000, 0)
+
     def test_window_boundaries_and_mixed_steps(self):
         self.assertEqual([meta["requests"] for _, meta in self.windows], [3, 2])
         first, _ = self.replay(0)

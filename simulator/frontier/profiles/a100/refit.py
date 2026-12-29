@@ -11,6 +11,7 @@ import sys
 import tarfile
 
 HERE = Path(__file__).resolve().parent
+GPU_KV_TOKENS = 322816
 ARCHIVE = HERE/"training.tar.xz"
 EVIDENCE = "9b7c81429de27c1b40e7b97b3273150fe2a41a80cd183e5c572aa2769f1edbd2"
 PROBES = [(8192,65536,()), (57,128,(5500,781)), (0,0,(14650,)*32), (0,0,(1234,))]
@@ -33,6 +34,7 @@ def unpack(dest=None):
     evidence = (HERE/"reference.json").read_bytes()
     require(sha(evidence)==EVIDENCE, "Wrong A100 reference")
     ref = json.loads(evidence)
+    require(ref["gpu_kv_tokens"] == GPU_KV_TOKENS, "A100 KV capacity mismatch")
     entries = json.loads((HERE/"index.json").read_bytes())["files"]
     expected = set(ref["profiles"].values()) | set(ref["attention"]) | set(ref["tp"]) | {ref["routing"]}
     require(expected <= set(entries.values()), "Missing measured input")
@@ -113,13 +115,15 @@ def build(source, work):
 
 def make_timing(work, source=HERE.parents[3]/"third_party/Frontier"):
     """Fit once and expose the 94-layer predictor to the routing simulator."""
+    from dataclasses import replace
     from functools import partial
     from simulator.frontier.native import NativeTiming
 
     predictor = build(source, work)
     import native_graph
     predict = partial(native_graph.predict, predictor, full_stage=True)
-    return NativeTiming(predict, gpu="A100")
+    timing = NativeTiming.from_frontier(predictor, gpu="A100", predict=predict)
+    return replace(timing, reference_sha256=EVIDENCE)
 
 
 if __name__=="__main__":

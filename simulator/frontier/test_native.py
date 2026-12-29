@@ -2,6 +2,7 @@
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -16,6 +17,82 @@ from w2.workload import Spec, prepare
 
 
 class NativeTimingTests(unittest.TestCase):
+    def test_batch_preserves_rows_and_records_one_step(self):
+        calls = []
+
+        def scalar(q, c, contexts, idle):
+            calls.append((q, c, contexts, idle))
+            return 3., 2.
+
+        def batch(prefills, contexts, idle):
+            calls.append((prefills, contexts, idle))
+            return 5., 4.
+
+        model = NativeTiming(scalar, predict_batch=batch).new_clock()
+        self.assertEqual(model.predict_batch([], [5]), (3., 2.))
+        self.assertEqual(model.predict_batch([(1, 4)], [], True), (3., 2.))
+        self.assertEqual(model.predict_batch([(8189, 0), (1, 500)], [30, 60]), (5., 4.))
+        self.assertEqual(calls, [(0, 0, (5,), False), (1, 4, (), True),
+                                 (((8189, 0), (1, 500)), (30, 60), False)])
+        self.assertEqual(model.last_step, (5., 4.))
+        self.assertEqual(model.counters, {"frontier_steps": 3})
+
+    def test_batch_rejects_incompatible_predictors_and_invalid_steps(self):
+        model = NativeTiming(lambda *args: (2., 1.)).new_clock()
+        with self.assertRaisesRegex(ValueError, "native batch predictor"):
+            model.predict_batch([(1, 0), (1, 5)])
+        model = NativeTiming(lambda *args: (2., 1.), predict_batch=lambda *args: (1., 2.)).new_clock()
+        for prefills, decode in [([], []), ([(0, 0)], [5]), ([(1, -1), (1, 0)], []),
+                                 ([(1, 0)] * 32, [1]), ([(8191, 0), (1, 2)], [4]),
+                                 ([(1, 0)] * 2, [-1])]:
+            with self.assertRaises(ValueError):
+                model.predict_batch(prefills, decode)
+        with self.assertRaises(ArithmeticError):
+            model.predict_batch([(10, 128), (12, 256)])
+        self.assertFalse(model.counters)
+        self.assertIsNone(model.last_step)
+
+    def test_frontier_batch_attention_and_dispatch(self):
+        try:
+            from frontier.config import global_vars
+            from frontier.operator_work.attention import attention_work_of_batch
+            from frontier.scheduler.replica_scheduler.vllm_v1_iteration_policy import IterationSchedulingPolicy
+            from frontier.types import ClusterType
+        except ModuleNotFoundError as exc:
+            if exc.name == "frontier":
+                self.skipTest("optional Frontier checkout required")
+            raise
+        policy = IterationSchedulingPolicy()
+        policy._cluster_type = ClusterType.MONOLITHIC
+        policy._cudagraph_capture_sizes = [1, 2, 4, 8, 16, 24, 32]
+        batches = []
+
+        def stage(batch, replica, cluster, num_layers, layer_id):
+            self.assertEqual((replica, cluster, num_layers, layer_id),
+                             (0, ClusterType.MONOLITHIC, 94, 0))
+            batches.append(batch)
+            return SimpleNamespace(model_time_ms=5., _owner_cpu_overhead_ms=lambda: 1.,
+                                   forward_launch_stall_time=lambda seconds: seconds / 2)
+
+        pred = SimpleNamespace(_model_config=SimpleNamespace(num_layers=94), _a100_policy=policy,
+                               predict_stage_execution_time=stage)
+        model = NativeTiming.from_frontier(pred).new_clock()
+        with patch.object(global_vars, "get_decode_cuda_graph_mode", return_value="full_decode_only"):
+            self.assertEqual(model.predict_batch([(3, 8), (1, 42)], [11, 73]), (8.5, 5.))
+            model.predict_batch([(2, 10), (6, 9)], idle=True)
+            model.predict_step(0, 0, (20, 44, 50))
+        mixed, pure, decode = batches
+        self.assertEqual(mixed.request_is_decoding, [False, False, True, True])
+        work = attention_work_of_batch(mixed)
+        self.assertEqual((work.prefill_requests, work.decode_requests), (2, 2))
+        self.assertEqual(work.query_key_pairs, 3 * 11 + 43)
+        self.assertEqual(work.causal_query_key_pairs, 3 * 8 + 6 + 43)
+        self.assertEqual(work.longest_decode_context_tokens, 73)
+        self.assertEqual(pure.engine_idle_time, 0.5)
+        self.assertEqual([b.decode_cuda_graph_metadata.runtime_mode for b in batches],
+                         ["NONE", "NONE", "FULL"])
+        self.assertEqual(decode.decode_cuda_graph_metadata.padded_total_tokens, 4)
+
     def test_decode_kv(self):
         def forward(q, c, contexts, idle):
             return max(contexts) / 100., 1.

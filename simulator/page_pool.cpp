@@ -38,9 +38,19 @@ Pool *pool_new(uint32_t n) {
 }
 void pool_free(Pool *p) { delete p; }
 int pool_idle(const Pool *p) { return p->idle; }
-int pool_peek(const Pool *p, const uint32_t *ids, int n) {
+int pool_pinned_in(const Pool *p, const uint32_t *ids, int n) {
+    int count = 0;
+    for (int i = 0; i < n; ++i)
+        if (ids[i] < p->table.size() && p->table[ids[i]].pins) ++count;
+    return count;
+}
+int pool_peek(const Pool *p, const uint32_t *ids, int n, int scheduled) {
     int i = 0;
-    while (i < n && ids[i] < p->table.size() && p->table[ids[i]].present) ++i;
+    while (i < n && ids[i] < p->table.size()) {
+        const auto &e = p->table[ids[i]];
+        if (!e.present && !(scheduled && e.pins)) break;
+        ++i;
+    }
     return i;
 }
 int pool_reserve(Pool *p, const uint32_t *ids, int n) {
@@ -53,22 +63,23 @@ int pool_reserve(Pool *p, const uint32_t *ids, int n) {
             catch (...) { return -1; }
         }
         auto &e = p->table[k];
-        if (!e.present) ++missing;
-        else {
-            if (e.pins == UINT16_MAX) return -1;
-            if (e.pins++ == 0) p->remove(k);
+        // Shared pages scheduled earlier in the same pass cost one allocation.
+        if (e.pins == UINT16_MAX) return -1;
+        if (!e.pins) {
+            if (e.present) p->remove(k);
+            else ++missing;
         }
+        ++e.pins;
     }
     return missing;
 }
 int pool_publish(Pool *p, const uint32_t *ids, int n) {
     for (int i = 0; i < n; ++i) {
         uint32_t k = ids[i];
-        if (!k || k >= p->table.size()) return -1;
+        if (!k || k >= p->table.size() || !p->table[k].pins) return -1;
         auto &e = p->table[k];
         if (!e.present) {
             e.present = true;
-            e.pins = 1;
             ++p->resident;
         }
     }

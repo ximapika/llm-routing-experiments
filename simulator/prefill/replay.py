@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import ctypes as ct
+from contextlib import contextmanager
 import hashlib
 import math
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 
 import numpy as np
 
@@ -34,7 +36,8 @@ class Settings(ct.Structure):
                 + _fields(ct.c_double, "length_z length_a length_b length_c length_d extension_e extension_f")
                 + _fields(ct.c_int, "length_steal_after batch_queue_size dynamic_sorted")
                 + _fields(ct.c_int, "pd_budget pd_score_token_ref pd_chunk_size pd_min_sample pd_max_sample")
-                + _fields(ct.c_double, "pd_slo_a pd_slo_b pd_sample_ratio"))
+                + _fields(ct.c_double, "pd_slo_a pd_slo_b pd_sample_ratio")
+                + _fields(ct.c_int, "multi_prefill"))
 
 
 class Usage(ct.Structure):
@@ -42,15 +45,32 @@ class Usage(ct.Structure):
                 + _fields(ct.c_int, "fallback random_bucket batch_count steals")
                 + _fields(ct.c_int64, "prefill_chunks prefill_tokens evicted_blocks peak_tokens")
                 + _fields(ct.c_int, "service_n service_predicted service_false engine_n engine_predicted engine_false load_n")
-                + _fields(ct.c_double, "service_hit_ae engine_hit_ae load_ae"))
+                + _fields(ct.c_double, "service_hit_ae engine_hit_ae load_ae")
+                + _fields(ct.c_int64, "prefill_steps multi_prefill_steps max_prefill_batch peak_pinned_tokens")
+                + _fields(ct.c_int64, "same_step_reused_tokens same_step_hits"))
 
 
-def compile_kernel(directory):
-    path = Path(directory) / "prefill.so"
+def _compile(path):
     subprocess.run([os.environ.get("CXX", "c++"), "-O3", "-std=c++17", "-ffp-contract=off",
                     "-shared", "-fPIC", str(Path(__file__).with_name("kernel.cpp")),
                     "-o", str(path)], check=True)
     return path
+
+
+def compile_kernel(directory):
+    return _compile(Path(directory) / "prefill.so")
+
+
+@contextmanager
+def temporary_kernel():
+    """NFS can retain a mapped .so until process exit. Avoid removing its parent."""
+    fd, name = tempfile.mkstemp(suffix=".so", prefix="llmr-prefill-")
+    os.close(fd)
+    path = Path(name)
+    try:
+        yield _compile(path)
+    finally:
+        path.unlink(missing_ok=True)
 
 
 def open_kernel(path):
@@ -75,6 +95,8 @@ def pack(data, seed):
 def replay(lib, grid, data, inputs, route, policy, spec, *, config, length_routing):
     """A single cold start. Preserve final completions beyond the scoring cutoff."""
     n = len(inputs)
+    if config.multi_prefill and not grid.predict_batch:
+        raise ValueError("multi_prefill requires native Frontier batch timing")
     if not (n and inputs.dtype == INPUT and inputs.flags.c_contiguous
             and data.indexes.shape == (n+1,) and data.indexes[0] == 0
             and data.indexes.dtype == data.paths.dtype == np.int32
@@ -100,9 +122,13 @@ def replay(lib, grid, data, inputs, route, policy, spec, *, config, length_routi
                    p.top_k_buckets or 0, split, *window, p.extension_e, p.extension_f,
                    p.length_steal_after, p.batch_queue_size, p.dynamic_sorted,
                    p.pd_budget, config.token_limit if p.pd_score_token_ref is None else p.pd_score_token_ref,
-                   p.pd_chunk_size, p.pd_min_sample, p.pd_max_sample, p.pd_slo_a, p.pd_slo_b, p.pd_sample_ratio)
+                   p.pd_chunk_size, p.pd_min_sample, p.pd_max_sample, p.pd_slo_a, p.pd_slo_b, p.pd_sample_ratio,
+                   config.multi_prefill)
     out = np.empty(n, dtype=JOB)
     stats, error = Usage(), ct.create_string_buffer(256)
+    grid.failure = None
+    if config.multi_prefill:
+        before = grid.clock.counters["frontier_steps"]
     rc = lib.replay(n, inputs.ctypes.data, out.ctypes.data, cfg, grid, nseg,
                     data.indexes.ctypes.data, data.paths.ctypes.data, stats, error, len(error))
     if rc:
@@ -110,9 +136,22 @@ def replay(lib, grid, data, inputs, route, policy, spec, *, config, length_routi
             raise grid.failure
         raise ValueError(error.value.decode())
     cached = out["reused"]
+    if config.multi_prefill and grid.clock.counters["frontier_steps"] - before != stats.prefill_steps:
+        raise ValueError("Expected one native prediction per physical prefill step")
     new_tokens = data.lengths - cached
+    minimum = int(((new_tokens + grid.chunk-1)//grid.chunk).sum())
+    # A partially filled step can split the last request once before its own
+    # full chunks. The other requests in that step must all finish together.
     if (np.any(cached < 0) or np.any(cached % PREFILL_BLOCK) or np.any(new_tokens <= 0)
             or stats.prefill_tokens != int(new_tokens.sum()) or stats.peak_tokens > cfg.cache_tokens
-            or stats.prefill_chunks != int(((new_tokens + grid.chunk-1)//grid.chunk).sum())):
+            or not 0 <= stats.same_step_hits <= n
+            or not stats.same_step_hits * PREFILL_BLOCK <= stats.same_step_reused_tokens <= int(cached.sum())
+            or not 0 < stats.peak_pinned_tokens <= stats.peak_tokens
+            or not 1 <= stats.prefill_steps <= stats.prefill_chunks
+            or not minimum <= stats.prefill_chunks <= minimum + stats.multi_prefill_steps
+            or not 0 <= stats.multi_prefill_steps <= stats.prefill_steps
+            or not stats.multi_prefill_steps <= stats.prefill_chunks - stats.prefill_steps <= (
+                stats.max_prefill_batch - 1) * stats.multi_prefill_steps
+            or not 1 <= stats.max_prefill_batch <= (min(32, cfg.max_requests) if cfg.multi_prefill else 1)):
         raise ValueError("Inconsistent prefill accounting")
     return out, stats

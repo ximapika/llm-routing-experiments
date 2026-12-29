@@ -67,8 +67,10 @@ class Meter:
                 total = sum(j.req.input_tokens+j.generated-1 for j in engine.decoders)
                 work = 0
             else:
-                q, c, batch, total = engine.chunk
-                work = prefill_flops(q, c, engine.prefill_final)
+                _, _, batch, total = engine.chunk
+                # Each request attends only to its own prefix. Count the shared
+                # device interval once, and logits only for completed prompts.
+                work = sum(prefill_flops(*part) for part in engine.prefill_parts)
             ratio = (min(now+cost, stop)-max(now, start))/cost
             self.device_ms += ratio*device
             self.flops += ratio*(work + (LINEAR+LOGITS)*batch + ATTN*(total+batch))

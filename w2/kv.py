@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from simulator.modes import add_options, scenarios
-from tools.experiment import check_timing
+from tools.experiment import replay_timing
 from . import run
 from .blocking import blocking_summary
 from .kv_sample import METHOD, paired_samples
@@ -24,15 +24,18 @@ def main():
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--services", type=int, choices=(6, 9), default=9,
                         help="Six or nine services, two TP8 engines each (96 or 144 GPUs)")
-    parser.add_argument("--timing-dir", type=Path, default=run.DEFAULT_TIMING_DIR)
+    parser.add_argument("--timing-dir", type=Path)
     args = parser.parse_args()
     if min(args.samples, args.workers, args.candidates) < 1:
         parser.error("Expected positive samples, workers and candidates")
     trace, args.start_ms = resolve_trace(args.trace, args.start_ms, args.window_ms)
     spec = Spec.from_args(args)
-    check_timing(args.timing_dir, auto_fit=False)
     base = replace(run.CONFIG, policy=replace(run.CONFIG.policy, weights=(1.,) * args.services))
-    cases = scenarios(args, base)
+    try:
+        cases = scenarios(args, base)
+        timing = replay_timing(args)
+    except (ValueError, FileNotFoundError) as exc:
+        parser.error(str(exc))
     seeds = range(args.sample_seed, args.sample_seed + args.samples)
     rows, excluded = read_windows(trace, spec)
     for current, pairs, audit in paired_samples(rows, excluded, spec, seeds, args.candidates):
@@ -46,7 +49,7 @@ def main():
             (folder / "audit.json").write_text(json.dumps(audit, indent=2, allow_nan=False) + "\n")
             for label, data, sampling in zip(("control", "grouped"), pairs, (None, grouped)):
                 print(f"Sampling seed {current.sample_seed}: {label}", flush=True)
-                run.sweep(data, current, args.workers, args.timing_dir, folder / label,
+                run.sweep(data, current, args.workers, timing, folder / label,
                           mode=mode, config=config, observer=blocking_summary, sampling=sampling)
             print(f"Completed {folder}", flush=True)
 

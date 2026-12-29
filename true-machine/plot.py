@@ -17,11 +17,11 @@ CASES = [
 ]
 
 
-def plot(job, index=1):
+def plot(job, index=1, *, multi_prefill=False):
     suffix = ".all" if index == 0 else "" if index == 1 else f".round{index}"
     data = []
+    root = job / ("paired-multi" if multi_prefill else "paired")
     for case, label, color, marker in CASES:
-        root = job / "paired"
         paths = sorted(root.glob(f"{case}*-jobs.csv")) if index == 0 else [root/f"{case}{suffix}-jobs.csv"]
         rows = []
         for path in paths:
@@ -61,7 +61,7 @@ def plot(job, index=1):
     fig.legend(handles=handles,loc="upper center",ncol=4,frameon=False,
                fontsize=8.4,columnspacing=1.3,handletextpad=.4,handlelength=1.3)
     for ext in ("png","pdf","svg"):
-        fig.savefig(job/"paired"/f"latency{suffix}.{ext}",dpi=320,bbox_inches="tight")
+        fig.savefig(root/f"latency{suffix}.{ext}",dpi=320,bbox_inches="tight")
     plt.close(fig)
 
 
@@ -69,5 +69,6 @@ if __name__ == "__main__":
     p=argparse.ArgumentParser()
     p.add_argument("trial",type=Path)
     p.add_argument("--index",type=int,default=1)
+    p.add_argument("--multi-prefill", action="store_true")
     args = p.parse_args()
-    plot(args.trial,args.index)
+    plot(args.trial,args.index,multi_prefill=args.multi_prefill)

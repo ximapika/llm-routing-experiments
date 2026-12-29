@@ -9,6 +9,8 @@
 
 仓库提供模拟器、按调度种子汇总的实验结果、绘图脚本和 A100 的 Frontier 实测拟合数据。原始请求、用户与会话标识、前缀哈希和整步计时表均不随仓库分发。示例可以在没有 GPU 和模型权重的机器上运行。
 
+W1 和 W2 可通过 [多请求 Prefill 组批](simulator/README.md#多请求-prefill-组批) 模拟同一个引擎在一步内处理多条输入。历史结果保留原有串行方式。
+
 ## A100 原生模拟结果
 
 [A100 实验总览](results/a100/README.md) · [实测数据和重新拟合](simulator/frontier/profiles/a100/README.md)

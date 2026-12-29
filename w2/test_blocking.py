@@ -19,6 +19,15 @@ def window(*rows):
 
 
 class BlockingTests(unittest.TestCase):
+    def test_overlap_counts_shared_step_once(self):
+        data = window((LONG, 0, 0, 0, 40, 0, 0),
+                      (LONG, 5, 5, 30, 60, 0, 0),
+                      (SHORT, 20, 45, 60, 70, 0, 0))
+        result = blocking_summary([data], Spec(0, 100, 0, 1))
+        self.assertEqual(result["short_pre_admit_long_overlap_mean_ms"], 25)
+        self.assertEqual(result["short_wait_long_overlap_mean_ms"], 40)
+        self.assertEqual(result["short_direct_long_mean_ms"], 15)
+
     spec = Spec(0, window_ms=100, warmup_ms=10)
 
     def test_warmup_execution_crosses_admission(self):

@@ -3,11 +3,10 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from itertools import product
 import json
 import math
-import multiprocessing
 import os
 import shutil
 from pathlib import Path
@@ -18,12 +17,12 @@ from simulator.policies.engine import TPS
 from simulator.constants import CHUNK, PAGE
 from simulator.frontier_cache import CacheReplay
 from simulator.frontier.native import make_clock
-from simulator.frontier.time import DEFAULT_TIMING_DIR, FrontierTime, timing_metadata
+from simulator.frontier.time import DEFAULT_TIMING_DIR
 from simulator.efficiency import Meter, dense_peak
 from simulator.policies.engine.tps import TPSReplay
 from simulator.matrix import ROUTES, ENGINES, SEEDS, CONFIG, REFERENCE, CONTROL
 from simulator.modes import add_options, scenarios, progress
-from tools.experiment import check_timing, report_results
+from tools.experiment import replay_context, replay_metadata, replay_timing, report_results
 from .workload import DEFAULT_MODEL, load_windows, resolve_trace
 
 TRACE_DIR = Path(__file__).resolve().parent / "trace"
@@ -87,6 +86,15 @@ def run_window(rows, meta, traffic, batching, seed, native, *, timing_dir=None, 
     if (timing["prefill_calls"] != len(rows) or
             timing["new_tokens"] != sum(j.req.input_tokens - j.reused for j in jobs)):
         raise ValueError("lost or duplicate prefill tokens")
+    if config.multi_prefill:
+        steps = timing["prefill_steps"]
+        multi = timing["multi_prefill_steps"]
+        extra = timing["prefill_chunks"] - steps
+        if (timing["frontier_steps"] != steps + timing["decode_steps"] - timing["mixed_steps"]
+                or not 0 <= multi <= steps
+                or not multi <= extra <= (timing["max_prefill_batch"] - 1) * multi
+                or not 0 <= timing["same_step_reused_tokens"] <= sum(j.reused for j in jobs)):
+            raise ValueError("inconsistent mixed-step accounting")
     drain = max(0, max(j.finish for j in measured) - duration)
     seconds = (duration - warmup_ms) / 1000
     metrics = _metrics([samples], counts, seconds, LATENCY)
@@ -131,10 +139,26 @@ def _worker(task):
     return dict(traffic=traffic, batching=batching, seed=seed, windows=windows, metrics=metrics)
 
 
-def sweep(data, warmup_ms, workers, timing_dir, output, native=True, *, mode="legacy", config=CONFIG):
+def scale_arrivals(data, warmup_ms, rate):
+    """Keep the same cohort and source timestamps in metadata, change only the arrival clock."""
+    if not math.isfinite(rate) or rate <= 0:
+        raise ValueError("Expected a positive finite arrival rate multiplier")
+    if rate == 1:
+        return data, warmup_ms
+    scaled = []
+    for rows, meta in data:
+        start, end = meta["start_ms"], meta["end_ms"]
+        current = [replace(r, arrival_ms=(r.arrival_ms - start) / rate) for r in rows]
+        scaled.append((current, dict(meta, start_ms=0, end_ms=(end-start)/rate,
+                                    source_start_ms=start, source_end_ms=end)))
+    return scaled, warmup_ms / rate
+
+
+def sweep(data, warmup_ms, workers, timing_dir, output, native=True, *, mode="legacy", config=CONFIG, rate=1):
     if workers < 1:
         raise ValueError("workers must be positive")
-    metadata = timing_metadata(timing_dir)
+    metadata = replay_metadata(timing_dir)
+    data, warmup_ms = scale_arrivals(data, warmup_ms, rate)
     tasks = list(product(ROUTES, ENGINES, SEEDS))
     args = (data, warmup_ms, timing_dir, native and shutil.which(os.environ.get("CXX", "c++")) is not None, config)
     name = f"W1 {mode}"
@@ -142,16 +166,16 @@ def sweep(data, warmup_ms, workers, timing_dir, output, native=True, *, mode="le
         _init(*args)
         runs = list(progress(map(_worker, tasks), len(tasks), name))
     else:
-        with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"),
+        with ProcessPoolExecutor(workers, mp_context=replay_context(timing_dir),
                                  initializer=_init, initargs=args) as pool:
             runs = list(progress(pool.map(_worker, tasks), len(tasks), name))
     windows = [meta for _, meta in data]
-    profile = dict(workload="W1", mode=mode, windows=windows, config=asdict(config), rate=1,
+    profile = dict(workload="W1", mode=mode, windows=windows, config=asdict(config), rate=rate,
                    window_ms=windows[0]["end_ms"] - windows[0]["start_ms"],
                    warmup_ms=warmup_ms, seeds=SEEDS, traffic=ROUTES, batching=ENGINES,
                    reference=REFERENCE, control=CONTROL, **metadata, prefill_chunk=CHUNK,
                    mixed_prefill_decode=True, decode_simulated=True,
-                   dense_tflops=dense_peak(FrontierTime(timing_dir).grid),
+                   dense_tflops=dense_peak(make_clock(timing_dir).grid),
                    utilization_source="model estimates, no hardware telemetry", runs=runs)
     output.mkdir(parents=True, exist_ok=True)
     tmp = output / "results.json.tmp"
@@ -171,10 +195,14 @@ def main(*, full=False):
     parser.add_argument("--warmup-ms", type=int, default=WARM, help="Unscored prefix of each window")
     parser.add_argument("--output", type=Path, default=Path("artifacts/w1"))
     parser.add_argument("--workers", type=int, default=2)
-    parser.add_argument("--timing-dir", type=Path, default=DEFAULT_TIMING_DIR)
+    parser.add_argument("--rate", type=float, default=1,
+                        help="Scale arrival rate, preserving requests and scaling both windows and warmup")
+    parser.add_argument("--timing-dir", type=Path)
     parser.add_argument("--python-pool", action="store_true", help="Disable the optional C++17 page cache")
     args = parser.parse_args()
     try:
+        if not math.isfinite(args.rate) or args.rate <= 0:
+            raise ValueError("Expected a positive finite arrival rate multiplier")
         cases = scenarios(args, CONFIG)
         if args.trace is None:
             args.trace = TRACE_DIR
@@ -182,14 +210,14 @@ def main(*, full=False):
             if args.index is None and local_index.is_file():
                 args.index = local_index
         trace, start = resolve_trace(args.trace, args.start_ms, args.window_ms, model=args.model)
-        check_timing(args.timing_dir, auto_fit=full)
+        timing = replay_timing(args, auto_fit=full)
         data = load_windows(trace, start, args.window_ms, args.warmup_ms,
                             model=args.model, index_path=args.index)
     except (ValueError, FileNotFoundError) as exc:
         parser.error(str(exc))
     for mode, config, output in cases:
-        sweep(data, args.warmup_ms, args.workers, args.timing_dir, output, not args.python_pool,
-              mode=mode, config=config)
+        sweep(data, args.warmup_ms, args.workers, timing, output, not args.python_pool,
+              mode=mode, config=config, rate=args.rate)
         print(f"Wrote {len(ROUTES)*len(ENGINES)} combinations × {len(SEEDS)} seeds to {output / 'results.json'}")
         if full:
             report_results("W1", output)

@@ -65,7 +65,7 @@ class TPSEngine(CacheEngine):
         # At exact ties, the simulator processes completions before sampling.
         if now % NODE_POLL_MS:
             self.node_tps(now)
-        before = self.decoders if steps else (*self.decoders, self.prefills[0])
+        before = self.decoders if steps else (*self.decoders, *self.finishing_prefills)
         emitted_decode = bool(self.decoders)
         super().complete(now, steps)
         if emitted_decode:

@@ -1,5 +1,8 @@
 """Keep policy semantics fixed across a two-by-two observation experiment."""
 from dataclasses import replace
+from pathlib import Path
+
+from .constants import DRAM_PAGES, PAGE
 
 MODES = ("e0", "e1", "e2", "e3")
 DIAGNOSTICS = ("service_n", "service_predicted", "service_false", "service_hit_ae",
@@ -7,6 +10,11 @@ DIAGNOSTICS = ("service_n", "service_predicted", "service_false", "service_hit_a
 
 
 def add_options(parser):
+    parser.add_argument("--multi-prefill", action="store_true",
+                        help="Fill each step's unused token budget with more prompts (native A100 only)")
+    parser.add_argument("--a100-fit-work", type=Path,
+                        help="New directory for the native A100 fit. Uses the measured 322816-token GPU KV limit.")
+    parser.add_argument("--frontier-source", type=Path, help="Pinned Frontier checkout for --a100-fit-work")
     parser.add_argument("--mode", choices=("legacy", *MODES, "all"), default="legacy",
                         help="Original replay or revised policies. E1/E3 estimate hits, E2/E3 sample load.")
     parser.add_argument("--report-ms", type=float, default=1000., help="Service sampling interval (0 = live)")
@@ -24,6 +32,12 @@ def add_options(parser):
 
 
 def scenarios(args, base):
+    if args.a100_fit_work is not None:
+        from .frontier.profiles.a100.refit import GPU_KV_TOKENS
+        base = replace(base, cache_tokens=GPU_KV_TOKENS + DRAM_PAGES * PAGE,
+                       token_limit=min(base.token_limit, GPU_KV_TOKENS), multi_prefill=args.multi_prefill)
+    elif args.multi_prefill or args.frontier_source is not None:
+        raise ValueError("--multi-prefill and --frontier-source require --a100-fit-work DIR")
     modes = MODES if args.mode == "all" else (args.mode,)
     options = {k: getattr(args, k) for k in ("report_ms", "report_delay_ms", "prefix_ttl_ms",
                "dynamic_sorted", "batch_queue_size", "extension_e", "extension_f", "length_steal_after",

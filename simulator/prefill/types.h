@@ -39,6 +39,7 @@ struct Settings {
     int length_steal_after, batch_queue_size, dynamic_sorted;
     int pd_budget, pd_score_token_ref, pd_chunk_size, pd_min_sample, pd_max_sample;
     double pd_slo_a, pd_slo_b, pd_sample_ratio;
+    int multi_prefill;
 };
 struct Grid {
     int nq, nc, nk, chunk, page;
@@ -46,6 +47,7 @@ struct Grid {
     const int *q, *c, *kv;
     const double *prefill, *idle, *device_prefill, *device_idle, *step, *device_step;
     int (*predict)(int q, int c, int idle, double *wall, double *device);
+    int (*predict_batch)(int count, const int *q, const int *c, int idle, double *wall, double *device);
 };
 
 struct Usage {
@@ -54,6 +56,8 @@ struct Usage {
     int64_t prefill_chunks, prefill_tokens, evicted_blocks, peak_tokens;
     int service_n, service_predicted, service_false, engine_n, engine_predicted, engine_false, load_n;
     double service_hit_ae, engine_hit_ae, load_ae;
+    int64_t prefill_steps, multi_prefill_steps, max_prefill_batch, peak_pinned_tokens;
+    int64_t same_step_reused_tokens, same_step_hits;
 };
 struct Segment {
     int id, depth;
@@ -63,6 +67,8 @@ constexpr int block = 256;
 struct Engine {
     std::deque<int> prefills;
     int tokens = 0, prefill_tokens = 0;
+    // A packed step finishes a FIFO prefix and can leave one partial head.
+    int finishing = 0, partial_context = 0;
     double last_end = -infinity, busy = 0;
     // On a physical engine this is the resident fraction at arrival.
     // The separate selection view can instead hold a prefix prediction.

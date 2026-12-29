@@ -4,6 +4,31 @@
 
 H20 新实验用 `frontier.native.NativeTiming` 按调度步直接预测。纯 Decode 用 CUDA Graph，含 Prefill 的步骤走 eager。整套 96 卡模拟和拟合入口在工作区的 `outputs/h20-pressure-20261228/native/replay.sh`。项目早期命令仍支持归档表，复现新结果请使用上述入口。
 
+## 多请求 Prefill 组批
+
+在 W1、W2 和 W2 分组抽样入口上使用 `--multi-prefill --a100-fit-work 新目录`。不传 `--multi-prefill` 时，每个引擎每步至多处理一条 Prefill，便于与旧实验对照。两种模式均可使用同一份 [A100 原生拟合数据](frontier/profiles/a100/README.md)。这项开关控制引擎内部执行，独立于服务路由和引擎选址策略，包括名为 Multi 或 Batch 的策略。
+
+- 按 [vLLM 0.10.2 V1 调度器](https://github.com/vllm-project/vllm/blob/v0.10.2/vllm/v1/core/sched/scheduler.py) 的运行中请求优先、按剩余预算拉取新请求的方式实现。W1 先给活跃 Decode 各留一个 token，再续算上一轮未完成的 Prefill，随后按引擎准入顺序装入更多请求。W2 只调度 Prefill。每步最多 8,192 个新 token、32 条序列，且受原有准入限制约束，默认最多 4 条待处理 Prefill。不会为了凑批推迟启动。
+- 已调度的完整前缀块可供同批后续请求复用，参考 [vLLM KV 分配与缓存登记](https://github.com/vllm-project/vllm/blob/v0.10.2/vllm/v1/core/kv_cache_manager.py#L260-L273)。W1 以 16 token 为页，W2 沿用 trace 的 256-token 块，同一引擎只预留一份共享块，至少留一个输入 token 算首字。外部路由仍在 Prefill 完成后看到更新。
+- 每一步将各请求的新增长度和已有 KV 长度分别传给 [Frontier](frontier/README.md#多请求-prefill-计时)。含 Prefill 时走 eager，纯 Decode 走 FULL_DECODE_ONLY。一步内结束 Prefill 的请求共享首字时刻，末尾没算完的请求下一步优先继续。新到达的请求只在下一次启动时参加组批。
+- 每个窗口的 `timing` 记录含 Prefill 的前向次数 `prefill_steps`、多条合批次数 `multi_prefill_steps`、最大条数 `max_prefill_batch`、按请求累计的分块数 `prefill_chunks`。仅因同批前序请求而新增的命中请求数、复用 token 数分别为 `same_step_hits` 和 `same_step_reused_tokens`。步数覆盖预热和排空，延迟按计分窗口内的到达请求统计。
+- 沿用原模拟器的按完整请求预留 KV、GPU 与主机合并容量及软准入。GPU KV 预留量可能高于按分块分配的真实值。尚未模拟 vLLM 的抢占重算或跨层搬运，W2 也未加入后续 Decode 和反压。
+
+### A100 运行方式
+
+下列命令需要原始 trace、固定版本 Frontier 源码和拟合依赖，默认读取各自的 trace 目录。通过 `--trace`、`--start-ms` 指定实际数据和窗口起点。每次拟合使用新的工作目录，可用 `--frontier-source` 指定其他位置的同版本源码。多进程使用 Linux 单线程父进程共享拟合结果，其他环境可选择 `--workers 1`。
+
+```bash
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+python -B -m w1.run --mode e3 --legacy-pd --rate 0.8 --workers 8 \
+  --multi-prefill --a100-fit-work artifacts/w1-multi-fit --output artifacts/w1-multi
+python -B -m w2.kv --mode e3 --legacy-pd --services 6 --workers 8 \
+  --samples 10 --sample-denominator 41 --candidates 128 \
+  --multi-prefill --a100-fit-work artifacts/w2-multi-fit --output artifacts/w2-multi
+```
+
+W1 的 `--rate` 同比例缩放相对到达时间、窗口和预热时长，保留请求集合。W2 的 `w2.kv` 会生成对照与分组两种样本，使用 `grouped` 目录对比历史分组实验。以上命令自动采用 A100 的 322,816 token 软准入上限，使用原生预测，不加载整步计时表。Python 接口通过 `dataclasses.replace(cfg, multi_prefill=True)` 和支持批预测的 `NativeTiming` 启用。
+
 ## 策略入口
 
 | 决策 | W1 · Python | W2 · C++17 |

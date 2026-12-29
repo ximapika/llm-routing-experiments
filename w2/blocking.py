@@ -8,13 +8,19 @@ from .workload import LONG, SHORT
 
 
 class _LongPrefills:
-    """One engine executes disjoint [prefill_start, first) intervals serially."""
+    """Count the union of long-prefill intervals, even with shared steps."""
 
     def __init__(self, spans):
-        spans.sort()
-        self.starts = [a for a, _ in spans]
-        self.ends = [b for _, b in spans]
-        self.elapsed = list(accumulate((b - a for a, b in spans), initial=0.0))
+        merged = []
+        for a, b in sorted(spans):
+            # Adjacent but disjoint requests stay separate for direct().
+            if merged and a < merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(b, merged[-1][1]))
+            else:
+                merged.append((a, b))
+        self.starts = [a for a, _ in merged]
+        self.ends = [b for _, b in merged]
+        self.elapsed = list(accumulate((b - a for a, b in merged), initial=0.0))
 
     def through(self, time):
         """Cumulative long-prefill time, including a partially elapsed prefill."""
@@ -49,8 +55,8 @@ def blocking_summary(data_jobs, spec):
 
     Each window is independent. Before admission the final engine is known
     only in hindsight, so its concurrent work describes overlap, not causation.
-    After admission the short request is assigned to that serial engine.
-    Direct overlap covers only the long prefill ending at the short launch.
+    After admission the short request is assigned to that engine.
+    Direct overlap covers the last long-prefill interval ending at the short launch.
 
     Means and request percentages include every scored short request. Time
     percentages divide summed overlap by summed wait for the named interval.
