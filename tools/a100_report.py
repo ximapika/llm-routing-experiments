@@ -1,4 +1,4 @@
-"""Publish the two A100 snapshots or rebuild their numeric reports from public aggregates."""
+"""Publish the historical A100 snapshots or rebuild reports from public aggregates."""
 from __future__ import annotations
 
 import argparse
@@ -10,7 +10,7 @@ from collections import defaultdict
 from pathlib import Path
 from statistics import mean
 
-from metrics.report import (BAND_FIELDS, BANDS, ENGINES, METRICS, ROUTES, average,
+from metrics.report import (BAND_FIELDS, BANDS, ENGINES, METRICS, ROUTES, average, comparable,
                             matrix, read_results, write_csv)
 from simulator.matrix import SEEDS
 
@@ -107,6 +107,64 @@ def rebuild(directory, workload):
     write_tables(directory, workload)
 
 
+def _records(path, rows):
+    with path.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]), lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _sample_tables(directory, data, trials, pooled):
+    """Keep the 10 sampling seeds distinct from the 10 scheduler seeds."""
+    samples = data["samples"]
+    require(data["sample_fraction"] == .8 and data["rate"] == 1 and data["window_count"] == 1
+            and data["multi_prefill"] and not data["interpolation"]
+            and [s["sample"] for s in samples] == list(range(10))
+            and data["seeds"] == [f"{i}/{seed}" for i in range(10) for seed in SEEDS],
+            "Unexpected W1 sampling or pairing")
+    by_sample = []
+    for (route, engine), rows in trials.items():
+        split = defaultdict(list)
+        for row in rows:
+            split[int(row["seed"].split("/")[0])].append(row)
+        for sample, group in sorted(split.items()):
+            by_sample.append(dict(sample=sample, routing=route, engine=engine,
+                                  comparable=comparable("W1", (route, engine)), trials=len(group),
+                                  **average([r["metrics"] for r in group], group[0]["metrics"]),
+                                  peak_pinned_tokens=max(r["peak_pinned_tokens"] for r in group),
+                                  windows_above_gpu=sum(r["windows_above_gpu"] for r in group)))
+    _records(directory / "by_sample.csv", by_sample)
+    _records(directory / "sampling.csv", samples)
+
+    # The two workloads use different cohorts. Compare means and fractions, not raw counts.
+    baseline_path = directory.parent / "w1" / "metrics.json"
+    require(hashlib.sha256(baseline_path.read_bytes()).hexdigest() == data["scaled_metrics_sha256"],
+            "Unexpected W1 rate-0.8 baseline")
+    base = json.loads(baseline_path.read_bytes())
+    require(base["rate"] == .8 and base["input_sha256"] == data["input_sha256"]
+            and base["frontier_commit"] == data["frontier_commit"] and base["multi_prefill"],
+            "Different baseline inputs or engine")
+    old = read_results(baseline_path, "W1")
+    over = defaultdict(int)
+    for row in base["runs"]:
+        over[ROUTES[row["traffic"]], ENGINES[row["batching"]]] += row["windows_above_gpu"]
+    comparison = []
+    for pair, values in pooled.items():
+        ref = old.pooled[pair]
+        record = dict(routing=pair[0], engine=pair[1], comparable=comparable("W1", pair))
+        for key in ("ttft_p90_ms", "tpot_p90_ms", "kv_reuse_pct", "slo_pct"):
+            record["scaled_" + key] = ref[key]
+            record["sampled_" + key] = values[key]
+            if key.endswith("_ms"):
+                record[key[:-3] + "_change_pct"] = 100 * (values[key] / ref[key] - 1)
+            else:
+                record[key[:-4] + "_change_pp"] = values[key] - ref[key]
+        record["scaled_over_gpu_pct"] = 100 * over[pair] / len(old.seeds)
+        record["sampled_over_gpu_pct"] = 100 * values["seeds_above_gpu"] / len(data["seeds"])
+        comparison.append(record)
+    _records(directory / "vs_rate.csv", comparison)
+
+
 def write_tables(directory, workload):
     """Render a validated aggregate snapshot without changing the historical archive pins."""
     path = directory / "metrics.json"
@@ -126,6 +184,8 @@ def write_tables(directory, workload):
         for band, cells in sweep.bands.items():
             values.update({f"{band}_{k}": v for k, v in cells[pair].items() if k != "n"})
     write_csv(directory / "summary.csv", sweep, {"pooled": sweep.pooled})
+    if workload == "W1" and data.get("sample_fraction") is not None:
+        _sample_tables(directory, data, trials, sweep.pooled)
     if sweep.bands:
         write_csv(directory / "by_length.csv", sweep, sweep.bands)
 
@@ -164,10 +224,17 @@ def write_tables(directory, workload):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, help="Optional directory with original raw/ and sampling/ archives")
-    parser.add_argument("--single-window", action="store_true", help="Rebuild the continuous multi-prefill snapshot")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--single-window", action="store_true", help="Rebuild the continuous multi-prefill snapshot")
+    group.add_argument("--w1-kv80", action="store_true", help="Rebuild W1 at 80% prefix sampling")
     args = parser.parse_args()
-    if args.single_window and args.source:
+    if (args.single_window or args.w1_kv80) and args.source:
         parser.error("--source expects the historical double-window archives")
+    if args.w1_kv80:
+        folder = RESULTS / "single-window" / "w1-kv80"
+        write_tables(folder, "W1")
+        print(folder / "report.md")
+        raise SystemExit(0)
     for workload in ARCHIVES:
         folder = RESULTS / workload.lower()
         if args.single_window:

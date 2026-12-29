@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 from metrics import plot
 from metrics.report import comparable
 from matplotlib import font_manager, pyplot as plt
+from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle
 from matplotlib.ticker import FixedLocator, NullFormatter, StrMethodFormatter
@@ -158,8 +159,47 @@ def annotate(ax, labels, points, front):
                                     shrinkA=1, shrinkB=4.1))
 
 
-def draw(workload, case):
-    directory = OUT / workload.lower()
+def draw_capacity(directory):
+    """Show all 88 cells, including strategies excluded from the latency frontier."""
+    from simulator.policies.engine import LABELS as engines
+    from simulator.policies.service import LABELS as routes
+
+    with (directory / "summary.csv").open(encoding="utf-8") as stream:
+        cells = {(r["routing"], r["engine"]): int(r["seeds_above_gpu"]) for r in csv.DictReader(stream)}
+    series = [[cells[route, engine] for engine in engines.values()] for route in routes.values()]
+    cmap = LinearSegmentedColormap.from_list("risk", ["#fff5e9", "#f2ab71", "#c1430a", "#862e0c"])
+    cmap.set_under("#dcecf6")
+    fig, ax = plt.subplots(figsize=(8.8, 3.95), dpi=144)
+    fig.subplots_adjust(left=.109, right=.989, bottom=.145, top=.742)
+    ax.imshow(series, vmin=.5, vmax=100, aspect="auto", cmap=cmap)
+    ax.set_xticks(range(len(engines)), labels=list(engines.values()))
+    ax.set_yticks(range(len(routes)), labels=list(routes.values()))
+    ax.xaxis.tick_top()
+    ax.tick_params(length=0, pad=6, labelsize=10)
+    ax.set_xticks([x + .5 for x in range(len(engines)-1)], minor=True)
+    ax.set_yticks([y + .5 for y in range(len(routes)-1)], minor=True)
+    ax.grid(which="minor", color="white", linewidth=1.4)
+    ax.tick_params(which="minor", length=0)
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+    for y, counts in enumerate(series):
+        for x, number in enumerate(counts):
+            color = BLUE if number == 0 else "white" if number >= 55 else INK
+            ax.text(x, y, str(number), color=color, ha="center", va="center", fontsize=10.5)
+    fig.text(.012, .92, "W1   /   GPU KV capacity exceeded", fontsize=15, weight="bold")
+    fig.text(.012, .85, "Runs above 322,816 tokens on any engine, out of 100 per strategy",
+             fontsize=11)
+    fig.text(.012, .05, "Rows show service routing. Columns show engine scheduling. "
+             "Blue cells stayed within capacity in every run.", fontsize=10)
+    fig.text(.989, .92, "A100   /   80% prefix sampling", fontsize=11, color=BLUE, ha="right")
+    fig.savefig(directory / "gpu-kv-over.pdf", metadata={"CreationDate": None})
+    fig.savefig(directory / "gpu-kv-over.png", dpi=300)
+    plt.close(fig)
+
+
+def draw(workload, case, *, directory=None):
+    if directory is None:
+        directory = OUT / workload.lower()
     points = load(workload, case, directory)
     front = plot.pareto(points)
     x0, x1, y0, y1 = case["zoom"]
@@ -211,10 +251,14 @@ def draw(workload, case):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--single-window", action="store_true", help="Plot the continuous multi-prefill snapshot")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--single-window", action="store_true", help="Plot the continuous multi-prefill snapshot")
+    group.add_argument("--w1-kv80", action="store_true", help="Plot continuous W1 at 80% prefix sampling")
     parser.add_argument("--workload", choices=("W1", "W2"))
     args = parser.parse_args()
-    if args.single_window:
+    if args.w1_kv80 and args.workload == "W2":
+        parser.error("--w1-kv80 is a W1 snapshot")
+    if args.single_window or args.w1_kv80:
         OUT = OUT / "single-window"
         CASES["W1"].update(limits=(1.4, 3000, 24, 215), inset=(135, 146, 144, 91),
                            zoom=(1.78, 3.05, 35, 64), caption=(71, 38), zmajor=((2, 2.5, 3), (40, 50, 60)),
@@ -247,6 +291,10 @@ if __name__ == "__main__":
     with plt.rc_context({"font.family": family, "font.size": 9, "axes.linewidth": 0.55,
                          "pdf.fonttype": 42, "axes.edgecolor": INK, "axes.labelcolor": INK,
                          "text.color": INK, "xtick.color": INK, "ytick.color": INK}):
-        for workload, case in CASES.items():
-            if args.workload is None or workload == args.workload:
-                draw(workload, case)
+        if args.w1_kv80:
+            draw("W1", CASES["W1"], directory=OUT / "w1-kv80")
+            draw_capacity(OUT / "w1-kv80")
+        else:
+            for workload, case in CASES.items():
+                if args.workload is None or workload == args.workload:
+                    draw(workload, case)
