@@ -61,7 +61,6 @@ def check_timing(directory: Path, *, auto_fit: bool):
 
 
 def report_results(workload: str, output: Path):
-    from metrics.plot import draw
     from metrics.report import read_results, write_report
 
     sweep = read_results(output / "results.json", workload)
@@ -76,6 +75,15 @@ def report_results(workload: str, output: Path):
         missing = "scored requests in both the short and long groups"
     if not ready:
         print(f"Skipped {workload} scatter plot. It requires {missing}.")
+        return
+    try:
+        from metrics.plot import draw
+    except ModuleNotFoundError as exc:
+        if exc.name != "matplotlib":
+            raise
+        print(f"Skipped {workload} scatter plot because Matplotlib is unavailable. "
+              f"With Matplotlib installed, run python -m {workload.lower()}.plot "
+              f'--results "{output / "results.json"}" --output "{output}"', file=sys.stderr)
         return
     draw(sweep, output)
     print(f"Wrote {workload} PDF, PNG and coordinates to {output}")

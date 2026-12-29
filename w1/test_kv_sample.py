@@ -1,12 +1,21 @@
 """W1 prefix-group sampling on synthetic request streams."""
 from collections import Counter
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 import hashlib
+from io import StringIO
 import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
+from metrics.report import METRICS, read_results
 from simulator.constants import PAGE
 from simulator.frontier_cache import PageRequest
+from tools.demo import write_timing
+from . import run
 from .kv_sample import sample_windows
 from .workload import PrefixIndex, window_metadata
 
@@ -121,3 +130,68 @@ class SamplingTests(unittest.TestCase):
         for candidates in (0, -1, 1.5):
             with self.subTest(candidates=candidates), self.assertRaises(ValueError):
                 sample_windows(source, WARM, .5, candidates=candidates)
+
+
+class SamplingEntryTests(unittest.TestCase):
+    def test_incompatible_options_rejected_before_loading_a_trace(self):
+        for flags in (["--rate", ".8", "--sample-fraction", ".8"], ["--samples", "2"],
+                      ["--sample-seed", "1"], ["--sample-fraction", "nan"],
+                      ["--sample-fraction", ".8", "--candidates", "0"]):
+            with self.subTest(flags=flags), patch("sys.argv", ["w1", *flags]), redirect_stderr(StringIO()):
+                with self.assertRaises(SystemExit) as caught:
+                    run.main()
+                self.assertEqual(caught.exception.code, 2)
+
+    def test_multi_sample_output_and_rate_compatibility(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            trace = root / "tiny.jsonl"
+            write_timing(root / "timing")
+            with trace.open("w") as file:
+                for i, t in enumerate(TIMES):
+                    row = dict(request_id=f"r{i}", arrival_ms=START + t, input_tokens=32, output_tokens=4)
+                    if t < WARM:
+                        row["messages"] = [dict(role="user", content="warmup")]
+                    else:
+                        row["block_hashes"] = [i, i]
+                    print(json.dumps(row), file=file)
+
+            def worker(task):
+                route, engine, seed = task
+                return dict(traffic=route, batching=engine, seed=seed,
+                            metrics={k: seed for fields in METRICS["W1"].values() for k in fields})
+
+            def invoke(name, *flags):
+                out = root / name
+                argv = ["w1", "--trace", str(trace), "--start-ms", str(START),
+                        "--window-ms", str(DURATION), "--warmup-ms", str(WARM), "--workers", "1",
+                        "--timing-dir", str(root / "timing"), "--output", str(out), "--python-pool", *flags]
+                with patch("sys.argv", argv), patch.object(run, "_worker", worker), \
+                        patch.object(run, "_init"), patch.object(run, "SEEDS", (7, 17)), redirect_stdout(StringIO()):
+                    run.main()
+                return json.loads((out / "results.json").read_text())
+
+            profile = invoke("grouped", "--sample-fraction", ".5", "--sample-seed", "3", "--samples", "2")
+            self.assertEqual(profile["seeds"], ["3/7", "3/17", "4/7", "4/17"])
+            self.assertEqual((profile["rate"], profile["window_ms"], profile["warmup_ms"]), (1, DURATION, WARM))
+            sweep = read_results(root / "grouped/results.json", "W1")
+            self.assertEqual(sweep.window_count, 1)
+            self.assertEqual(sweep.pooled["Cache", "Cache"]["ttft_p90_ms"], 12)
+            errors = StringIO()
+            with patch.dict(sys.modules, {"matplotlib": None}), redirect_stderr(errors), redirect_stdout(StringIO()):
+                sys.modules.pop("metrics.plot", None)
+                run.report_results("W1", root / "grouped")
+            self.assertIn("python -m w1.plot", errors.getvalue())
+            self.assertTrue((root / "grouped/report.md").is_file())
+            self.assertTrue((root / "grouped/summary.csv").is_file())
+            for i, entry in enumerate(profile["samples"], 3):
+                sample = json.loads((root / "grouped" / f"sample-{i}/results.json").read_text())
+                self.assertEqual(entry["windows"], sample["windows"])
+                self.assertEqual(entry["sampling"]["seed"], i)
+                self.assertEqual(entry["sampling"]["candidates"], 16)
+                [meta] = sample["windows"]
+                self.assertEqual((meta["requests"], meta["scored_requests"], meta["message_estimates"]), (4, 2, 2))
+            scaled = invoke("scaled", "--rate", ".8")
+            self.assertNotIn("sampling", scaled)
+            self.assertEqual(scaled["windows"][0]["requests"], len(TIMES))
+            self.assertEqual((scaled["window_ms"], scaled["warmup_ms"]), (DURATION / .8, WARM / .8))

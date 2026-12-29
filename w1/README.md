@@ -35,6 +35,35 @@ python -m w1 --trace /path/to/requests.json.gz --workers 4
 
 大型原始日志可用 `--index` 指定行索引以加速筛选。使用默认目录时会自动检测 `w1/trace/index/requests.jsonl.gz`。索引每行含 `source_line`（从 1 起）、`model`、`status`、`request_id`、`ready_ms`、`input_tokens` 和 `output_tokens`。程序核对选中行与原日志是否相符。没有索引时会流式扫描文件。
 
+## 按 KV 前缀分组抽样
+
+`python -m w1` 和 `python -m w1.run` 共用[抽样实现](kv_sample.py)。默认保留所有请求，保持原始速度。两种调压参数互斥。
+
+| 参数 | 保留的请求 | 到达时间 | 原始 20 分钟 trace 的回放时长 |
+|---|---|---|---|
+| `--sample-fraction 0.8` | 按共享前缀抽取 80% | 不变 | 1,200 秒，预热 120 秒 |
+| `--rate 0.8` | 全部请求 | 到达间隔乘以 1.25 | 1,500 秒，预热 150 秒 |
+
+以下命令使用[原生 A100 运行环境](../simulator/README.md#a100-运行方式)和默认 trace 目录，按[80% 抽样对照](../results/a100/single-window/w1/report.md)的配置生成 10 份样本。使用新的拟合目录。该命令回放全部 88 个策略组合，原对照仅回放了两个组合。
+
+```bash
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+python -B -m w1 --mode e3 --legacy-pd --multi-prefill --workers 8 \
+  --start-ms 1792636200000 --windows 1 \
+  --sample-fraction 0.8 --sample-seed 0 --samples 10 --candidates 16 \
+  --a100-fit-work artifacts/w1-kv80-fit --output artifacts/w1-kv80
+```
+
+每个窗口先用完整输入构建页索引，再按 4,096 token 前缀分组。对超过 64 条请求的组，依次按 8,192、12,288、16,384 token 细分。输入短于下一级阈值或最终仍在超大组中的请求按请求 ID 独立抽样。保留原时间顺序、前缀页、用户字段和路由抽签。每次从空缓存开始，只有入选请求参与执行并填充缓存。
+
+每组可以跨过预热边界。按目标比例分别对总请求数和预热请求数做 Python `round`，计分配额等于两者之差。按种子和候选编号为每组生成哈希顺序，整组填充两个配额。只在满足配额的候选中按输入及输出 token 总量和每分钟请求数相对目标的偏差选样，不读取缓存命中或延迟。所有候选都无法填满时会报错，可增加 `--candidates` 或调整比例。双窗模式按窗口独立选样。
+
+- `--sample-fraction` 取值大于 0 且不超过 1。`--sample-seed` 默认 0，`--samples` 默认 1，`--candidates` 默认 16。抽样种子与调度种子相互独立。
+- 1 份样本直接写入输出目录的 `results.json`。多份样本各写入 `sample-<抽样种子>/results.json`，顶层 `results.json` 使用 `抽样种子/调度种子` 作为配对标识。每次回放独立计算分位数，报告对所有种子组合等权取平均。`python -m w1` 自动生成汇总报告与散点图，`python -m w1.run` 只写回放结果。
+- 每份样本的 `sampling` 记录分组阈值、抽样配置、候选编号、输入偏差和原始窗口指纹，`windows` 记录选中请求的计数及指纹。原 W1 的 10 份 80% 样本各保留 4,846 条，预热 486 条，计分 4,360 条。
+
+服务器未安装 Matplotlib 时，`python -m w1` 仍会输出 JSON、报告和矩阵。在有 Matplotlib 的环境中使用 `python -m w1.plot --results artifacts/w1-kv80/results.json --output artifacts/w1-kv80` 补画散点图，无需重跑模拟。
+
 ## 合成示例与分步命令
 
 在仓库根目录安装 `requirements.txt` 后执行以下命令。示例请求和计时表均为合成数据，仅用于验证流程。
