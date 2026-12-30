@@ -6,7 +6,7 @@
 |---|---|---|---|---|
 | [W1 多轮请求](w1/README.md) | Prefill 与 decode 共置 | 3 个服务 × 4 个 TP8 引擎 | 8 × 11，56 组参与排名 | P90 TTFT / P90 TPOT |
 | [W2 长短输入](w2/README.md) | 仅 prefill 池 | 9 个服务 × 2 个 TP8 引擎 | 8 × 10，36 组参与排名 | 短请求 / 长请求的 P90 TTFT |
-| [W3 分离式推理](results/a100/w3/report.md) | Prefill、KV 交接与 Decode | 6P + 6D，每引擎 TP8 | 8 × 8，56 组均未超限 | P90 TTFT / P99 TPOT |
+| [W3 分离式推理](results/a100/w3/kv35/report.md) | Prefill、KV 交接与 Decode | 6P + 6D 和 7P + 5D，每引擎 TP8 | 各 8 × 8，按共享前缀抽样 35% | P90 TTFT / P99 TPOT |
 
 仓库提供模拟器、按调度种子汇总的实验结果、绘图脚本和 A100 的 Frontier 实测拟合数据。原始请求、用户与会话标识、前缀哈希和整步计时表均不随仓库分发。示例可以在没有 GPU 和模型权重的机器上运行。
 
@@ -14,7 +14,11 @@ W1 和 W2 可通过 [多请求 Prefill 组批](simulator/README.md#多请求-pre
 
 ## A100 原生模拟结果
 
-[W3 Qwen-Plus B，原速 35%](results/a100/w3/report.md) · [延迟矩阵](results/a100/w3/paper-matrices/w3-plusB-latency.png) · [两侧 KV 复用率](results/a100/w3/paper-matrices/w3-plusB-reuse.png) · [帕累托前沿](results/a100/w3/pareto.png) · [重画图表](results/a100/w3/plot-notes.md)
+[W3 共享前缀抽样 35%](results/a100/w3/kv35/report.md) · [抽样入口](w3/README.md) · [前缀保护检查](results/a100/w3/kv35/sampling.png) · [6P + 6D 延迟矩阵](results/a100/w3/kv35/w3-6p6d-latency.png) · [7P + 5D 延迟矩阵](results/a100/w3/kv35/w3-7p5d-latency.png) · [散点图](results/a100/w3/kv35/pareto.png)
+
+[W3 降速对照 · 7P + 5D 与 6P + 6D](results/a100/w3/7p5d/report.md) · [Decode 压力](results/a100/w3/7p5d/pressure.png) · [尾延迟散点图](results/a100/w3/7p5d/pareto.png)
+
+[W3 降速对照 · 6P + 6D，原速 35%](results/a100/w3/report.md) · [延迟矩阵](results/a100/w3/paper-matrices/w3-plusB-latency.png) · [两侧 KV 复用率](results/a100/w3/paper-matrices/w3-plusB-reuse.png) · [帕累托前沿](results/a100/w3/pareto.png) · [重画图表](results/a100/w3/plot-notes.md)
 
 [单窗口重测总览](results/a100/single-window/README.md) · [W1 80% 前缀抽样全矩阵](results/a100/single-window/w1-kv80/report.md) · [W1 DRAM 容量对比](results/a100/single-window/w1-kv80-dram/report.md) · [W1 512 GiB 短窗对比](results/a100/single-window/w1-kv80-15min/report.md) · [W1 0.8× 缩放](results/a100/single-window/w1/report.md) · [W2 固定 1/41 样本](results/a100/single-window/w2/report.md)
 

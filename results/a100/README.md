@@ -1,5 +1,7 @@
 # A100 路由实验
 
+**[W3 · 5P + 3D，36% 抽样完整 8 × 8 矩阵](w3/5p3d-kv36/report.md)**　6,400 次模拟。固定 Prefill 为 Cache，Decode Dynamic 的 TPOT P99 比 Cache 低 24.75%，两组都未超出 GPU KV 水位。[双指标矩阵](w3/5p3d-kv36/latency.png) · [散点图](w3/5p3d-kv36/pareto.png) · [复用率](w3/5p3d-kv36/reuse.png) · [等待时间](w3/5p3d-kv36/wait.png) · [汇总](w3/5p3d-kv36/summary.csv)
+
 **[W3 · 5P + 3D 抽样扫描](w3/5p3d-sweep/report.md)**　固定 Prefill 为 Cache，25% 时 Decode Cache 的 TPOT P99 更低，36% 时 Dynamic 更低，两个比例的两组策略均未超出 GPU KV 水位。覆盖 20 档、10 个策略组合。[样本配对图](w3/5p3d-sweep/paired.png) · [Decode 细节](w3/5p3d-sweep/decode-detail.png) · [Prefill 比较](w3/5p3d-sweep/prefill.png) · [逐组合数据](w3/5p3d-sweep/summary.csv)
 
 **[W3 · 共享前缀抽样 35%](w3/kv35/report.md)** 在 Qwen-Plus B 的 10 分钟窗口内保持原始时间戳。每份样本有 176 条预热、944 条计分。6P + 6D 与 7P + 5D 使用相同的 10 份样本和 10 个调度种子。[抽样检查](w3/kv35/sampling.png) · [6P + 6D 延迟矩阵](w3/kv35/w3-6p6d-latency.png) · [7P + 5D 延迟矩阵](w3/kv35/w3-7p5d-latency.png) · [尾延迟散点图](w3/kv35/pareto.png) · [分样本数据](w3/kv35/by_sample.csv) · [配对比较](w3/kv35/comparison.csv)

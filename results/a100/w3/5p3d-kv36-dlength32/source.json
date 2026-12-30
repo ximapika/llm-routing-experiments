@@ -1,0 +1,102 @@
+{
+  "cohort": {
+    "model": "qwen-plus",
+    "window": "B",
+    "requests": 3199,
+    "scored_requests": 2696,
+    "scored_input_tokens": 55374098,
+    "scored_output_tokens": 839027,
+    "scored_single_output": 18,
+    "scored_sticky_present": 139,
+    "scored_sticky_buckets": 116,
+    "scored_sticky_max": 4,
+    "scored_euid_present": 19,
+    "sticky_missing": 3007,
+    "max_context": 72730,
+    "complete_sources": 1,
+    "sources": 2,
+    "scored_by_source": [
+      1417,
+      1279
+    ],
+    "duration_ms": 600000
+  },
+  "trace_sha256": "6a4da918d3a7222c18bf4c741ee9133895552f075c99986ca3a01b56f31786d0",
+  "anonymous_trace_sha256": "5de7b30af22b373b4200d2084ba04bb0464953d84e28857b3765f852f2264433",
+  "online": {
+    "requests": 2696,
+    "input_tokens": 55374098,
+    "cached_tokens": 45479925,
+    "hits": 1698,
+    "kv_pct": 82.13212791294586,
+    "request_pct": 62.982195845697326
+  },
+  "scored_inputs": {
+    "n": 2696,
+    "total": 55374098,
+    "maximum": 72708,
+    "p10": 612,
+    "p25": 733,
+    "p50": 9870,
+    "p75": 40265,
+    "p90": 51661,
+    "p95": 56585,
+    "p99": 62148
+  },
+  "scored_outputs": {
+    "n": 2696,
+    "total": 839027,
+    "maximum": 8203,
+    "p10": 22,
+    "p25": 62,
+    "p50": 155,
+    "p75": 448,
+    "p90": 725,
+    "p95": 928,
+    "p99": 1907
+  },
+  "sources": [
+    {
+      "name": "source-1",
+      "complete": true,
+      "requests": 1606,
+      "scored": 1417,
+      "cohort_cache_hits": 1333,
+      "cohort_input_tokens": 53724309,
+      "cohort_cached_tokens": 44803445
+    },
+    {
+      "name": "source-2",
+      "complete": false,
+      "requests": 1593,
+      "scored": 1279,
+      "cohort_cache_hits": 365,
+      "cohort_input_tokens": 1649789,
+      "cohort_cached_tokens": 676480
+    }
+  ],
+  "experiment": {
+    "prefill": 5,
+    "decode": 3,
+    "sample_fraction": 0.36,
+    "rate": 1,
+    "TP": 8,
+    "hw": "A100",
+    "engine": "Frontier native",
+    "pd_candidates": "all eligible",
+    "prefill_length": {
+      "length_split": 24576,
+      "extension_e": 100,
+      "extension_f": 100
+    },
+    "decode_length": {
+      "length_split": 32768,
+      "extension_e": 0,
+      "extension_f": 0
+    },
+    "replay_count": 6400,
+    "samples": 10,
+    "seeds_per_sample": 10,
+    "KV_limit": 322816
+  }
+}
