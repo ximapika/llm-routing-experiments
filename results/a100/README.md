@@ -1,16 +1,10 @@
 # A100 路由实验
 
-**[W3 · 5P + 3D，36% 抽样完整 8 × 8 矩阵](w3/5p3d-kv36/report.md)**　6,400 次模拟。固定 Prefill 为 Cache，Decode Dynamic 的 TPOT P99 比 Cache 低 24.75%，两组都未超出 GPU KV 水位。[双指标矩阵](w3/5p3d-kv36/latency.png) · [散点图](w3/5p3d-kv36/pareto.png) · [复用率](w3/5p3d-kv36/reuse.png) · [等待时间](w3/5p3d-kv36/wait.png) · [汇总](w3/5p3d-kv36/summary.csv)
+**[W3 选用结果 · 5P + 3D，36% 抽样，Decode Length 32K、0% 扩展](w3/5p3d-kv36-dlength32/report.md)**　沿用 Qwen-Plus B 的原始时间轴和 10 份保留共享前缀的样本，每份 10 个调度种子。8 × 8 矩阵共 6,400 次模拟。仅 Decode Length 列使用参数扫描中选定的 32,768 token、E = F = 0% 设置。Prefill Length 保持默认。DualPath 和新增的传输感知策略另作探索对照。
 
-**[W3 · 5P + 3D 抽样扫描](w3/5p3d-sweep/report.md)**　固定 Prefill 为 Cache，25% 时 Decode Cache 的 TPOT P99 更低，36% 时 Dynamic 更低，两个比例的两组策略均未超出 GPU KV 水位。覆盖 20 档、10 个策略组合。[样本配对图](w3/5p3d-sweep/paired.png) · [Decode 细节](w3/5p3d-sweep/decode-detail.png) · [Prefill 比较](w3/5p3d-sweep/prefill.png) · [逐组合数据](w3/5p3d-sweep/summary.csv)
+[双指标矩阵](w3/5p3d-kv36-dlength32/latency.png) · [散点图](w3/5p3d-kv36-dlength32/pareto.png) · [汇总](w3/5p3d-kv36-dlength32/summary.csv) · [Length 参数对照](w3/5p3d-kv36-dlength32/comparison.png) · [复核方法](w3/5p3d-kv36-dlength32/REPRODUCE.md)
 
-**[W3 · 共享前缀抽样 35%](w3/kv35/report.md)** 在 Qwen-Plus B 的 10 分钟窗口内保持原始时间戳。每份样本有 176 条预热、944 条计分。6P + 6D 与 7P + 5D 使用相同的 10 份样本和 10 个调度种子。[抽样检查](w3/kv35/sampling.png) · [6P + 6D 延迟矩阵](w3/kv35/w3-6p6d-latency.png) · [7P + 5D 延迟矩阵](w3/kv35/w3-7p5d-latency.png) · [尾延迟散点图](w3/kv35/pareto.png) · [分样本数据](w3/kv35/by_sample.csv) · [配对比较](w3/kv35/comparison.csv)
-
-**[W3 降速对照 · 7P + 5D 与 6P + 6D](w3/7p5d/report.md)** 保持 Qwen-Plus B 窗口、35% 到达速率和 96 张模拟 A100 不变。Cache × Cache 的平均 Decode 批大小从 2.39 增至 2.88，TTFT P90 从 1.501 秒降至 1.301 秒，TPOT P99 从 40.50 增至 41.28 ms/token。两种分配的这个组合都未超出 GPU KV 水位。[压力图](w3/7p5d/pressure.png) · [散点图](w3/7p5d/pareto.png) · [延迟矩阵](w3/7p5d/paper-matrices/w3-plusB-7p5d-latency.png) · [配对比较](w3/7p5d/comparison.csv)
-
-**[W3 降速对照 · Qwen-Plus B](w3/report.md)** 使用 6 个 Prefill 和 6 个 Decode 引擎，按原到达速率 35% 回放全部 3,199 条请求。固定 Prefill，Decode 选 Cache 的 TPOT P99 在 8 行中均最低。[延迟矩阵](w3/paper-matrices/w3-plusB-latency.png) · [KV 复用率](w3/paper-matrices/w3-plusB-reuse.png) · [散点图](w3/pareto.png) · [逐种子数据](w3/runs.csv) · [复核与绘图](w3/plot-notes.md)
-
-最新结果见[单窗口与多条 Prefill 组批重测](single-window/README.md)。[W1 的 15 分钟与 20 分钟对比](single-window/w1-kv80-15min/report.md)采用每引擎 512 GiB 主存 KV。以下为原始双窗口结果。
+W1 和 W2 最新结果见[单窗口与多条 Prefill 组批重测](single-window/README.md)。[W1 的 15 分钟与 20 分钟对比](single-window/w1-kv80-15min/report.md)采用每引擎 512 GiB 主存 KV。以下为原始双窗口结果。
 
 历史主实验收录 **W1 到达速率 0.8×** 和 **W2 长前缀分组抽样 1/41** 两个结果。W1 保留全部请求并改变到达间隔，W2 保留原始时间戳并改变抽样比例。两组都用 E3，策略名按「服务路由 × 引擎调度」排列。
 
