@@ -104,7 +104,7 @@ class W1ReportTest(unittest.TestCase):
     def test_incremental_report_and_watch_final_window(self):
         values = dict(tpot_samples=2, ttft_p90_ms=2200, tpot_p90_ms=100, kv_reuse_pct=45,
                       completed_rps=3, output_tokens_s=42, slo_pct=90, multi_prefill_all=5,
-                      above_gpu_checks=0, drain_ms=1234)
+                      above_gpu_checks=0, drain_ms=1234, queue_p90_ms=150, prefill_p90_ms=2050)
         refs = {CACHE:values, FIXED:dict(values,ttft_p90_ms=1500,tpot_p90_ms=50)}
         path = self.trial()
         (path.parent/"w1.json").write_text("{}")
@@ -131,7 +131,8 @@ class W1ReportTest(unittest.TestCase):
         self.assertEqual((cache["rank_tpot_p90_ms"],fixed["rank_tpot_p90_ms"]),("1","1"))
         text = page.read_text()
         for snippet in ("2/56", "0/1 (0.0%)", "TTFT P90 | -33.33%", "KV 复用率 | +8.33",
-                        "(cache_audit.csv)", "(summary.csv)"):
+                        "(cache_audit.csv)", "(summary.csv)", "排队 P90 | 预填 P90",
+                        "0.050 / 0.150 | 1.950 / 2.050"):
             self.assertIn(snippet,text)
         self.assertNotIn("均值",text)
         self.assertNotIn("w1s/",text)

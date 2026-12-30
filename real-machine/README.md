@@ -10,6 +10,14 @@
 
 工作目录的 `outputs/a100-w1-kv80-15min-20261229-samples/` 应包含模拟归档的 `seed7_all56.csv` 和 `result.json.gz`。在工作目录中创建一个新任务目录 `jobs/任务名`，权限 0700。在首节点运行 `bash src15/true-machine/w1_node.sh 任务名 control --host 私网IP`，另在每台节点运行 `bash src15/true-machine/w1_node.sh 任务名 序号`，序号为 0 到 11，连续四台构成一个服务。长任务通过作业系统或 nohup 托管。控制器等待所有探针通过并核对设备后自动执行。可在任务目录放置 `pause` 使下一窗等待，移除后继续。放置 `finish` 可在窗口边界正常结束。控制器不因延迟偏差、等待或抢占退出。
 
+### 整组实例重建后的恢复
+
+本地源码在 `real-machine/`，NAS 上已冻结的运行快照仍使用 `src15/true-machine`。在跳板机的私有运行环境中设置 `W1_DLC_JOB_ID`（任务 ID）和 `W1_VPC_CIDR`（IPv4 网段），再执行 `python3 -B w1_nodes.py --sdk`，使用当前已授权的 DSW 身份查询运行中的 12 个节点。也可用 `--stdin` 核对本地 GetJob 响应。地址表、实际配置和原始响应均不纳入 Git。
+
+[w1_recover.py](w1_recover.py) 在跳板机专用目录内运行，依赖同目录的 [w1_nodes.py](w1_nodes.py) 和 [w1_rebuild.sh](w1_rebuild.sh)。还需设置 `W1_NAS_ROOT`（NAS 工作目录绝对路径）和 `W1_PLAN_SHA256`（已核验的 `jobs/w15a/plan.json` 的 SHA-256）。先用 `--adopt w15b --hosts` 加主节点及 worker 编号顺序的 12 个 IP 记录正在运行的实例，然后无参数启动监控。只在首次接管时执行 adopt。每 180 秒查一次 GetJob，全部实例 UID 更新且启动时间更晚时，核对 12 台的身份、GPU、进程与 NAS 基准计划，再复查一次 GetJob。通过后使用新的作业目录，在 NAS 持有控制器文件锁。只有已开始且缺少完成文件的策略会移至 `jobs/旧作业名/interrupted/策略名/`，保留中断记录后从冷启动补跑。完整组不再运行。
+
+监控状态见跳板机专用目录内的 `state.json`、`last.json` 和 `supervisor.log`。放置 `STOP` 只会停止自动恢复。查询失败或仅部分实例更换时不启动第二个控制器。恢复机制针对本轮固定配置和同一任务 ID，跳板机自身重建后需重新确认当前运行状态。
+
 ### 产物与计分
 
 工作目录的 `results15/策略名/w0.json` 保存单窗逐请求结果和 12 份重置回执，另存决策和逐步 JSONL，`progress.json` 约每 10 秒更新。每个策略以独占创建的 `.started` 文件防止重复发送。再次启动会跳过已经开始的窗口。中断的策略需标注为未完成。

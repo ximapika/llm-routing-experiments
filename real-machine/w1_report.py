@@ -177,7 +177,7 @@ def show(r,k,scale=1,precision=2):
 
 def markdown(rows):
     lines = ["# A100 W1 · 每引擎 512 GiB 主机 KV", "",
-             f"已完成 **{len(rows)}/56** 组。每组只实测一次，模拟与真机均固定样本 5、调度种子 7。"
+             f"已完成 **{len(rows)}/56** 组。每组只计一次完整实测，模拟与真机均固定样本 5、调度种子 7。"
              "该样本根据已有模拟结果筛选，结论仅适用于本次回放。", "",
              f"对原始 20 分钟按共享前缀分组抽样 80%，取最后 15 分钟的 {COHORT[0]:,} 条请求。"
              "北京时间 10:35–10:50，按原速从空缓存回放，前 120 秒预热。"
@@ -228,6 +228,16 @@ def markdown(rows):
             err = r["error_pct_"+k]
             cols.append(f"{err:+.1f}%" if err is not None else "—")
         lines.append("| "+" | ".join(cols)+" |")
+    lines += ["", "## 首 token 前的排队与预填", "",
+              "每格为实测 / 模拟，单位为秒。按 TTFT P90 相对偏差的绝对值从大到小排列。"
+              "实测用控制器收到首个预填步骤报告的时间减去该步时长，估算预填开始时间。"
+              "各列分位数独立计算，排队和预填的 P90 不能直接相加得到 TTFT P90。", "",
+              "| 策略 | 排队 P90 | 预填 P90 | TTFT P90 | TTFT P99 |",
+              "|---|---:|---:|---:|---:|"]
+    for r in sorted(rows, key=lambda v: -abs(v["error_pct_ttft_p90_ms"] or 0)):
+        keys = ("queue_p90_ms", "prefill_p90_ms", "ttft_p90_ms", "ttft_p99_ms")
+        cells = [show(r,k,1000,3)+" / "+show(r,"sim7_"+k,1000,3) for k in keys]
+        lines.append("| "+" | ".join([label(r),*cells])+" |")
     lines += ["", "## 缓存、吞吐与达标率", "",
               "每格为实测 / 模拟。联合达标要求 TTFT ≤ 2 秒且 TPOT ≤ 100 ms/token，"
               "单 token 请求仅检查 TTFT。", "",
@@ -270,7 +280,15 @@ def publish(directory, refs):
         writer.writerows(rows)
     csv_path.with_suffix(".csv.tmp").replace(csv_path)
     path = directory / "report.md"
-    path.with_suffix(".md.tmp").write_text(markdown(rows), encoding="utf-8")
+    content = markdown(rows)
+    interrupted = sorted(directory.parent.glob("jobs/w15*/interrupted/*/w0.started"))
+    if interrupted:
+        content += "\n## 重建时中断的回放\n\n中断记录不计分。重建后从空缓存重新回放该组，只有完整结果进入上表。\n\n"
+        for marker in interrupted:
+            attempt = marker.parents[2].name
+            name = marker.parent.name.replace("-", " × ")
+            content += f"- {name}，[{attempt} 开始记录](../{marker.relative_to(directory.parent)})\n"
+    path.with_suffix(".md.tmp").write_text(content, encoding="utf-8")
     path.with_suffix(".md.tmp").replace(path)
     print(path, len(rows), "completed pairs",flush=True)
 
