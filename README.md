@@ -12,6 +12,12 @@
 
 W1 和 W2 可通过 [多请求 Prefill 组批](simulator/README.md#多请求-prefill-组批) 模拟同一个引擎在一步内处理多条输入。当前默认连续回放 20 分钟，开头预热一次。历史双窗口结果保留原有配置。
 
+## W1 · A100 真机实测
+
+[56 组实测与模拟对照](results/a100/single-window/w1-real-machine/README.md) · [策略矩阵](results/a100/single-window/w1-real-machine/w1-p90-matrix.pdf) · [散点图](results/a100/single-window/w1-real-machine/w1-ttft-tpot-p90.pdf) · [汇总 CSV](results/a100/single-window/w1-real-machine/summary.csv) · [运行说明](real-machine/README.md)
+
+12 台 A100 服务器按原速回放同一份 15 分钟样本，每个策略组合计一次完整实测。Cache × Cache 的 TTFT P90 为 2.047 秒，TPOT P90 为 34.09 ms/token，均为本次实测最低。模拟与实测的两两排序一致率分别为 93.6% 和 94.2%。
+
 ## A100 原生模拟结果
 
 [W3 · 5P + 3D，36% 共享前缀抽样，Decode Length 32K、0% 扩展](results/a100/w3/5p3d-kv36-dlength32/report.md) · [抽样说明](w3/README.md) · [论文版 PDF](results/a100/w3/5p3d-kv36-dlength32/latency-sigcomm.pdf) · [论文版 PNG](results/a100/w3/5p3d-kv36-dlength32/latency-sigcomm.png) · [原版延迟矩阵](results/a100/w3/5p3d-kv36-dlength32/latency.png) · [散点图](results/a100/w3/5p3d-kv36-dlength32/pareto.png) · [复用率](results/a100/w3/5p3d-kv36-dlength32/reuse.png) · [复核方法](results/a100/w3/5p3d-kv36-dlength32/REPRODUCE.md)

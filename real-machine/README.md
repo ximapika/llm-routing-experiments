@@ -1,6 +1,8 @@
 # A100 真机双层调度验证
 
-正式 W1 入口为 [w1_controller.py](w1_controller.py) 和 [w1_node.sh](w1_node.sh)。一次启动 12 个持久 TP8 引擎，按 [配对模拟表](../../outputs/a100-w1-kv80-15min-20261229-samples/seed7_all56.csv) 选择样本 5、调度种子 7 的 56 组可比策略。顺序见 `w1_controller.order()`。每组只实测一次。控制器使用 E3 的 3 × 4 拓扑、32 槽和 322,816 token 准入阈值，物理容量由 vLLM 启动后报告。每台独立使用 8 × 64 GiB 主机 KV，控制器的 GPU 加主机缓存预算为 1,750,656 tokens，GPU 页长 16，LMCache 只保留完整的 256-token 块。GPU 和主机缓存可能有重叠。
+[W1 真机结果](../results/a100/single-window/w1-real-machine/README.md) · [实测与模拟逐组对照](../results/a100/single-window/w1-real-machine/report.md) · [缓存审计](../results/a100/single-window/w1-real-machine/cache_audit.csv)
+
+正式 W1 入口为 [w1_controller.py](w1_controller.py) 和 [w1_node.sh](w1_node.sh)。一次启动 12 个持久 TP8 引擎，按 [配对模拟表](../results/a100/single-window/w1-real-machine/seed7_all56.csv) 选择样本 5、调度种子 7 的 56 组可比策略。顺序见 `w1_controller.order()`。每组只计一次完整实测。控制器使用 E3 的 3 × 4 拓扑、32 槽和 322,816 token 准入阈值，物理容量由 vLLM 启动后报告。每台独立使用 8 × 64 GiB 主机 KV，控制器的 GPU 加主机缓存预算为 1,750,656 tokens，GPU 页长 16，LMCache 只保留完整的 256-token 块。GPU 和主机缓存可能有重叠。
 
 ### 运行准备
 

@@ -1,0 +1,17 @@
+% Place w1-p90-matrix.pdf beside the main source and use \input{w1-p90-matrix}.
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{w1-p90-matrix.pdf}
+  \caption{Measured W1 latency on 12 A100 servers (TP8). Rows show seven
+  policies at the traffic layer and columns show eight policies at the
+  request layer. Each cell reports one complete
+  replay of the same 15-minute sample selected using simulation. We score
+  arrivals in the last 13 minutes. The color scale is logarithmic for TTFT
+  and linear for TPOT. Outlined cells mark the minimum in each panel.}
+  \Description{Two heatmaps show P90 time to first token in seconds and P90
+  time per output token in milliseconds. Using Cache at both layers achieves
+  both minima at 2.047 seconds and 34.09 milliseconds per token.
+  The next best values are 2.189 seconds for Pure with Cache and 41.63
+  milliseconds per token for Balanced with Cache.}
+  \label{fig:w1-p90-matrix}
+\end{figure*}

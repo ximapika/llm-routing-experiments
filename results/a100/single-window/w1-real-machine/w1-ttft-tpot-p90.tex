@@ -1,0 +1,17 @@
+% Place w1-ttft-tpot-p90.pdf beside the main source and use \input{w1-ttft-tpot-p90}.
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{w1-ttft-tpot-p90.pdf}
+  \caption{Measured P90 TTFT and P90 TPOT for 56 policy pairs on the same
+  W1 replay. Each point pairs a policy at the traffic layer with one at the
+  request layer. The main
+  horizontal axis is logarithmic. The inset uses linear axes to show the
+  five pairs in the dashed box. Cache $\times$ Cache achieves the lowest
+  value on both axes.}
+  \Description{A scatter plot places the lowest latencies at the lower left.
+  The single Pareto-optimal point is Cache with Cache, marked by a diamond at
+  2.047 seconds and 34.09 milliseconds per token. The other four points in
+  the inset are Pure with Cache, Balanced with Cache, User with Cache, and
+  Cache with Sticky.}
+  \label{fig:w1-p90-scatter}
+\end{figure*}
