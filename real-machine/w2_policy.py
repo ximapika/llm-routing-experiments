@@ -32,6 +32,8 @@ class _Prefixes(_ServicePrefixes):
 class _Observations(Observations):
     def __init__(self, replay, warmup_ms):
         super().__init__(replay, warmup_ms)
+        split = self.cfg.length_split
+        self.service_length = (split / 2, split, 2 * split)
         ttl = self.cfg.prefix_ttl_ms
         if self.service_index is not None:
             self.service_index = _Prefixes(len(self.services), ttl, service=True)
@@ -48,15 +50,16 @@ class _Observations(Observations):
         sample = self.meter.read(now, self.state)
         hits = self.service_index.lookup(req, now)
         cfg = self.cfg
-        n, split = req.input_tokens, cfg.length_split
+        n = req.input_tokens
+        long_min, split, short_max = self.service_length
         best = max(hits)
         scores = {}
         for i, counts in enumerate(sample):
             load = sum(counts) / (len(counts) * cfg.prefill_limit)
             if i == 0:
-                accept, prefer = (0, 2 * split), (1, split)
+                accept, prefer = (0, short_max), (1, split)
             else:
-                accept, prefer = (split / 2, math.inf), (split, math.inf)
+                accept, prefer = (long_min, math.inf), (split, math.inf)
             if not accept[0] <= n <= accept[1] or load > .6 and not prefer[0] <= n <= prefer[1]:
                 continue
             scores[i] = (math.log2(cfg.weights[i]) + cfg.prefill_bs_weight * (1 - load)
@@ -103,3 +106,12 @@ class Router(LiveRouter):
         if req.output_tokens != 1:
             raise ValueError("W2 requires exactly one output token per request")
         return super().arrive(req, now_ms)
+
+
+class Length263648Router(Router):
+    """Opt in to W2's 26K/36K/48K service ranges without changing engine selection."""
+
+    def _observations(self, warmup_ms):
+        obs = super()._observations(warmup_ms)
+        obs.service_length = (26 * 1024, 36 * 1024, 48 * 1024)
+        return obs

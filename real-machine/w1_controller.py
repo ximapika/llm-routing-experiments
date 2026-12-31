@@ -43,6 +43,7 @@ class Replay:
     inputs: object
     router: type
     seed: int
+    length_routing: dict | None = None
 
 
 W1 = Replay("w1", w1_input, Router, SEED)
@@ -183,12 +184,15 @@ def trial(folder, window, epoch, cfg, rows, channels, package=PACKAGE_SHA256, *,
                   stats=dict(stats),peak=peak,jobs=jobs,diagnostics=router.diagnostics)
     if replay.workload == "w2":
         result["workload"] = replay.workload
+    if replay.length_routing is not None:
+        result["length_routing"] = replay.length_routing
     save(folder/f"w{window}.decisions.json",router.decisions)
     save(folder/f"w{window}.json",result)
     print("completed",run,round(now()/1000,2),flush=True)
 
 
-def serve(job,host,windows,cfg,package, *, replay=W1, labels=None):
+def serve(job,host,windows,cfg,package, *, replay=W1, labels=None, before_window=None,
+          results_dir="results15", replay_by_label=None):
     channels, info = {}, {}
     key = os.urandom(32)
     with (job/"cluster.key").open("xb") as stream:
@@ -220,7 +224,7 @@ def serve(job,host,windows,cfg,package, *, replay=W1, labels=None):
         if len(uuids) != 96:
             raise RuntimeError("Duplicate GPUs")
         channels = dict(sorted(channels.items()))
-        root = job.parent.parent/"results15"
+        root = job.parent.parent/results_dir
         root.mkdir(exist_ok=True)
         for i,label in enumerate(order() if labels is None else labels):
             for window,rows in enumerate(windows):
@@ -231,11 +235,17 @@ def serve(job,host,windows,cfg,package, *, replay=W1, labels=None):
                     sleep(3)
                 if (job/"finish").exists():
                     return
+                if before_window is not None:
+                    before_window(job, cfg, rows, channels, package)
+                    if (job/"finish").exists():
+                        return
                 if (folder/f"w{window}.started").exists():
                     print("skipping previously started window",label,window,flush=True)
                     continue
                 gc.collect()
-                trial(folder,window,len(windows)*i+window,cfg,rows,channels,package,replay=replay)
+                epoch, current = (replay_by_label[label] if replay_by_label is not None
+                                  else (len(windows)*i+window, replay))
+                trial(folder,window,epoch,cfg,rows,channels,package,replay=current)
         save(job/"finished.json",dict(end=time()))
     finally:
         (job/"stop").touch()

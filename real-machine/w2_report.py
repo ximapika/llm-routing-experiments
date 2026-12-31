@@ -1,6 +1,6 @@
 """Compare one complete A100 W2 prefill trial per policy with the same simulation draw.
 
-python3 -B real-machine/w2_report.py RESULTS [--watch-job JOB] [--reference CSV]
+python3 -B real-machine/w2_report.py RESULTS [--watch-job JOB] [--reference CSV | --length26 | --matrix26]
 """
 from __future__ import annotations
 
@@ -22,6 +22,12 @@ from w2_input import (COHORT, MASK_SHA256, OFFSET_MS, PACKAGE_SHA256, SAMPLE, SE
 
 REFERENCE = (ROOT / "results/a100/single-window/w2-15min-512"
              / f"sample{SAMPLE}-seed{SEED}.csv")
+LENGTH26_REFERENCE = REFERENCE.parent.with_name("w2-15min-512-length26-36-48") / REFERENCE.name
+LENGTH26 = dict(long_min=26*1024, split=36*1024, short_max=48*1024, weight=5,
+                long_services=[1, 2, 3, 4, 5])
+# Frozen namespace allocation in w2_controller.priority_trials, independent of execution order.
+LENGTH26_EPOCHS = {("Length", name): epoch for epoch, name in enumerate(
+    ("Dynamic", "Fixed", "Length", "Cache", "Batch", "Isolated"), start=36)}
 SIM = f"sim{SEED}_"
 PAIR_SET = {p for p in product(ROUTES.values(), ENGINES.values())
             if p[1] != "Stage" and comparable("W2", p)}
@@ -138,18 +144,29 @@ def check_trial(doc, path):
     return live
 
 
-def compare_rows(directory, refs):
+def compare_rows(directory, refs, *, length26=False, matrix26=False):
     rows = {}
     epochs = set()
     for path in sorted(directory.glob("*/w0.json")):
         doc = json.loads(path.read_bytes())
         pair = ROUTES[doc["traffic"]], ENGINES[doc["batching"]]
+        epoch = doc.get("epoch")
         if (pair not in refs or pair in rows or path.parent.name != "-".join(pair)
-                or doc["epoch"] in epochs or doc["epoch"] not in range(len(PAIR_SET))):
+                or type(epoch) is not int or epoch in epochs):
             raise ValueError(f"Unexpected or duplicate W2 trial in {path}")
-        epochs.add(doc["epoch"])
-        row = dict(routing=pair[0], engine=pair[1], epoch=doc["epoch"],
+        variant = length26 or (matrix26 and pair[0] == "Length")
+        if variant:
+            policy = doc["config"]["policy"]
+            if (doc.get("length_routing") != LENGTH26 or LENGTH26_EPOCHS.get(pair) != epoch
+                    or policy.get("length_split") != 24576 or policy.get("length_affinity_weight") != 5):
+                raise ValueError(f"Unexpected W2 Length 26K/36K/48K trial in {path}")
+        elif "length_routing" in doc or epoch not in range(len(PAIR_SET)):
+            raise ValueError(f"Unexpected W2 baseline trial in {path}")
+        epochs.add(epoch)
+        row = dict(routing=pair[0], engine=pair[1], epoch=epoch,
                    sample=SAMPLE, seed=SEED, dram_gib=512, **check_trial(doc, path))
+        if length26 or matrix26:
+            row["length_routing"] = "26K/36K/48K" if variant else ""
         for k in ("steps", "multi_prefill", "mismatches", "empty_steps", "max_waiting", "preemptions"):
             row[k+"_all"] = doc["stats"].get(k, 0)
         row["peak_gpu_kv_pct"] = 100 * max(doc["peak"].values())
@@ -177,9 +194,16 @@ def paired(r, k, scale=1, digits=2):
     return " / ".join(f"{r[p+k]/scale:.{digits}f}" for p in ("", SIM))
 
 
-def markdown(rows):
+def markdown(rows, *, matrix26=False):
+    revised = "length_routing" in rows[0]
+    progress = f"已完成 **{len(rows)}/{len(PAIR_SET)}** 组。"
+    if matrix26:
+        progress += "Traffic layer 的 Length 统一采用 26K/36K/48K，Request layer 保持 24K 分界。"
+    elif revised:
+        progress = (f"新版 Length（26K/36K/48K）独立实测 **{len(rows)}** 组。"
+                    "仅调整 Traffic layer，Request layer 保持 24K 分界。单独配对新版模拟，原矩阵保留。")
     lines = ["# A100 W2 · 6 个服务 × 2 个 TP8 预填引擎", "",
-             f"已完成 **{len(rows)}/{len(PAIR_SET)}** 组。每组仅计一次完整实测。"
+             progress + "每组仅计一次完整实测。"
              f"配对模拟与实测均使用样本 {SAMPLE}、调度种子 {SEED}，每引擎 512 GiB 主机 KV。"
              "该结果仅描述本轮回放。", "",
              f"按原速回放 1/41 长前缀分组样本的前 15 分钟，共 {COHORT[0]:,} 条请求。"
@@ -238,10 +262,12 @@ def markdown(rows):
     lines += ["## 运行与排空", "",
               "吞吐按首 token 在计分期内返回的请求统计。迟发为控制器接收相对计划到达的延迟。"
               "真机抢占和峰值含预热与排空。模拟超限指活动和预留 KV 超过 322,816 token。", "",
-              "| 次序 | 策略 | 完成请求/秒 | 输入 token/秒 | 排空（秒） | 迟发 P99（ms） | 真机抢占 | 账本差异帧 | 真机 GPU KV 峰值 | 模拟超限 |",
+              ("| 缓存编号 " if revised else "| 次序 ") +
+              "| 策略 | 完成请求/秒 | 输入 token/秒 | 排空（秒） | 迟发 P99（ms） | 真机抢占 | 账本差异帧 | 真机 GPU KV 峰值 | 模拟超限 |",
               "|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for r in sorted(rows, key=lambda v: v["epoch"]):
-        lines.append(f'| {r["epoch"]+1} | {label(r)} | {paired(r,"completed_rps")} | '
+        index = r["epoch"] if revised else r["epoch"] + 1
+        lines.append(f'| {index} | {label(r)} | {paired(r,"completed_rps")} | '
                      f'{paired(r,"input_tokens_s",digits=0)} | {paired(r,"drain_ms",1000)} | '
                      f'{r["late_p99_ms"]:.2f} | {r["preemptions_all"]} | {r["mismatches_all"]} | '
                      f'{r["peak_gpu_kv_pct"]:.1f}% | {"是" if r[SIM+"windows_above_gpu"] else "否"} |')
@@ -252,11 +278,11 @@ def markdown(rows):
     return "\n".join(lines)+"\n"
 
 
-def publish(directory, refs):
-    rows = compare_rows(directory, refs)
+def publish(directory, refs, *, length26=False, matrix26=False):
+    rows = compare_rows(directory, refs, length26=length26, matrix26=matrix26)
     if not rows:
         raise ValueError("No completed W2 trials")
-    content = markdown(rows)
+    content = markdown(rows, matrix26=matrix26)
     with (directory/"summary.csv.tmp").open("w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=rows[0], lineterminator="\n")
         writer.writeheader()
@@ -270,19 +296,24 @@ def publish(directory, refs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--reference", type=Path, default=REFERENCE)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--reference", type=Path, default=REFERENCE)
+    source.add_argument("--length26", action="store_true",
+                        help="Report independent Length 26K/36K/48K trials with their paired simulation")
+    source.add_argument("--matrix26", action="store_true",
+                        help="Report all W2 pairs with 26K/36K/48K applied to Length traffic only")
     parser.add_argument("--watch-job", type=Path, help="Refresh until JOB/stop appears")
     args = parser.parse_args()
-    refs = reference(args.reference)
+    refs = reference(LENGTH26_REFERENCE if args.length26 or args.matrix26 else args.reference)
     if args.watch_job is None:
-        publish(args.directory, refs)
+        publish(args.directory, refs, length26=args.length26, matrix26=args.matrix26)
         return
     last = set()
     while True:
         stopped = (args.watch_job/"stop").exists()
         ready = set(args.directory.glob("*/w0.json"))
         if ready and ready != last:
-            publish(args.directory, refs)
+            publish(args.directory, refs, length26=args.length26, matrix26=args.matrix26)
             last = ready
         if stopped:
             break

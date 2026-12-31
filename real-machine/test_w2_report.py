@@ -79,6 +79,7 @@ class W2ReportTest(unittest.TestCase):
         cfg = dict(token_limit=322816, cache_tokens=1750656, engines_per_service=2,
                    request_limit=32, multi_prefill=True, slo_ttft_ms=2000,
                    policy=dict(weights=[1]*6, revised=True, reported=True, estimated=True,
+                               length_split=24576, length_affinity_weight=5,
                                report_ms=1000, report_delay_ms=0, prefix_ttl_ms=900000))
         doc = dict(workload="w2", traffic=route, batching="dynamic-continuous-batching",
                    window=0, epoch=epoch, seed=17, sample=7, warmup_ms=120000,
@@ -86,7 +87,7 @@ class W2ReportTest(unittest.TestCase):
                    mask=report.MASK_SHA256, config=cfg, stats=dict(finished=5, outputs=5),
                    peak={"0-0": .85}, jobs=self.jobs)
         doc.update(changes)
-        folder = self.directory/(report.ROUTES[route]+"-Dynamic")
+        folder = self.directory/(report.ROUTES[route]+"-"+report.ENGINES[doc["batching"]])
         folder.mkdir(exist_ok=True)
         (folder/"w0.json").write_text(json.dumps(doc))
 
@@ -97,6 +98,66 @@ class W2ReportTest(unittest.TestCase):
             self.trial(**fields)
             with self.subTest(fields=fields), self.assertRaises(ValueError):
                 report.compare_rows(self.directory, self.refs)
+
+    def test_length26_paired_report(self):
+        from w2_controller import order
+        labels = [p for p in order() if p.startswith("Length-")]
+        self.assertEqual(report.LENGTH26_EPOCHS,
+                         {tuple(p.split("-")): 36+i for i, p in enumerate(labels)})
+        self.trial(epoch=39, batching="cache-aware-batching", length_routing=report.LENGTH26)
+        with patch("sys.argv", ["w2_report.py", str(self.directory), "--length26"]):
+            report.main()
+        with (self.directory/"summary.csv").open() as f:
+            row, = csv.DictReader(f)
+        self.assertEqual(row["epoch"], "39")
+        self.assertEqual(row["length_routing"], "26K/36K/48K")
+        self.assertAlmostEqual(float(row["sim17_long_ttft_p90_ms"]), 16458.27, delta=.01)
+        page = (self.directory/"report.md").read_text()
+        for snippet in ("26K/36K/48K", "独立实测", "Length × Cache", "| 缓存编号 ", "| 39 |"):
+            self.assertIn(snippet, page)
+        for snippet in ("1/36", "| 40 |"):
+            self.assertNotIn(snippet, page)
+        self.trial("cache_aware", 1)
+        with self.assertRaises(ValueError):
+            report.compare_rows(self.directory, report.reference(report.LENGTH26_REFERENCE), length26=True)
+
+    def test_length26_reject_wrong_epoch_label_and_routing(self):
+        refs = report.reference(report.LENGTH26_REFERENCE)
+        for epoch, spec in ((0, report.LENGTH26), (38, report.LENGTH26),
+                            (39, dict(report.LENGTH26, split=24576)), (39, None)):
+            self.trial(epoch=epoch, batching="cache-aware-batching", length_routing=spec)
+            with self.subTest(epoch=epoch, spec=spec), self.assertRaises(ValueError):
+                report.compare_rows(self.directory, refs, length26=True)
+            with self.assertRaises(ValueError):
+                report.compare_rows(self.directory, self.refs)
+        self.trial(epoch=39, batching="cache-aware-batching", length_routing=report.LENGTH26)
+        (self.directory/"Length-Cache").rename(self.directory/"Length-Length")
+        with self.assertRaises(ValueError):
+            report.compare_rows(self.directory, refs, length26=True)
+
+    def test_matrix26(self):
+        self.trial("cache_aware", 1)
+        self.trial(epoch=39, batching="cache-aware-batching", length_routing=report.LENGTH26)
+        with patch("sys.argv", ["w2_report.py", str(self.directory), "--matrix26"]):
+            report.main()
+        with (self.directory/"summary.csv").open() as f:
+            rows = {r["routing"]: r for r in csv.DictReader(f)}
+        self.assertEqual(rows["Cache"]["length_routing"], "")
+        self.assertEqual(rows["Length"]["length_routing"], "26K/36K/48K")
+        self.assertAlmostEqual(float(rows["Length"]["sim17_long_ttft_p90_ms"]), 16458.27, delta=.01)
+        page = (self.directory/"report.md").read_text()
+        for snippet in ("2/36", "26K/36K/48K", "| 缓存编号 ", "| 39 |", "| 1 |"):
+            self.assertIn(snippet, page)
+        self.assertNotIn("独立实测", page)
+        refs = report.reference(report.LENGTH26_REFERENCE)
+        for changes in (dict(epoch=36), dict(epoch=1, length_routing=report.LENGTH26)):
+            self.trial("cache_aware", **changes)
+            with self.assertRaises(ValueError):
+                report.compare_rows(self.directory, refs, matrix26=True)
+        self.trial("cache_aware", 1)
+        self.trial()
+        with self.assertRaises(ValueError):
+            report.compare_rows(self.directory, refs, matrix26=True)
 
     def test_incremental_and_stopped_report(self):
         self.trial("cache_aware", 1)

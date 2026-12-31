@@ -14,7 +14,7 @@ from simulator.policies import engine
 from w2 import run
 from w2.workload import Spec, prepare
 from w2_input import W2Request, install_draws, _pages
-from w2_policy import Router, _Prefixes
+from w2_policy import Length263648Router, Router, _Prefixes
 from worker import serve
 from vllm_steps import Engine
 
@@ -43,6 +43,15 @@ def drive(router, rows, reference):
 
 
 class LiveW2Test(unittest.TestCase):
+    def test_service_length_range_is_opt_in(self):
+        prompt = W2Request("r", 0, 25 * 1024, 1, range(25 * 64))
+        args = (CFG, "length_aware", engine.CACHE, 17)
+        original = Router(*args)
+        revised = Length263648Router(*args)
+        self.assertEqual(revised.observations.route(prompt, 0., .999)[0], 0)
+        self.assertNotEqual(original.observations.route(prompt, 0., .999)[0], 0)
+        self.assertEqual(revised.cfg.policy.length_split, 24 * 1024)
+
     def test_prefix_geometry_and_ttl(self):
         r = W2Request("r", 0, 1600, 1, range(100))
         for service, expected in ((True, [256, 512, 768, 1024, 1536]),
@@ -108,10 +117,14 @@ class LiveW2Test(unittest.TestCase):
         with TemporaryDirectory() as tmp, patch("live_policy.uniform"), patch("simulator.simulation.uniform"):
             install_draws(rows)
             lib = run.open_kernel(run.compile_kernel(tmp))
-            for route, policy in product(run.ROUTES[:6], run.ENGINES[:6]):
-                with self.subTest(route=route, policy=policy):
+            cases = [(route, policy, Router, {}) for route, policy in
+                     product(run.ROUTES[:6], run.ENGINES[:6])]
+            cases.append(("length_aware", engine.CACHE, Length263648Router,
+                          dict(long_min=26624, split=36864, short_max=49152)))
+            for route, policy, router, ranges in cases:
+                with self.subTest(route=route, policy=policy, ranges=ranges), patch.dict(run.LENGTH_ROUTING, ranges):
                     out, stats = run.replay(lib, grid, data, inputs, route, policy, spec, CFG)
-                    live = Router(CFG, route, policy, 17, warmup_ms=spec.warmup_ms)
+                    live = router(CFG, route, policy, 17, warmup_ms=spec.warmup_ms)
                     drive(live, rows, out)
                     for j, r in zip(live.jobs.values(), out, strict=True):
                         bucket = -1 if j.bucket is None else j.bucket

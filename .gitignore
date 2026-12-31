@@ -85,6 +85,8 @@ workloads/
 !/results/a100/single-window/w2-15min-512/trial-winners.csv
 !/results/a100/single-window/w2-15min-512/w2-short-long-ttft-p90.pdf
 !/results/a100/single-window/w2-15min-512/w2-short-long-ttft-p90.png
+!/results/a100/single-window/w2-15min-512-length26-36-48/
+!/results/a100/single-window/w2-15min-512-length26-36-48/sample7-seed17.csv
 !/results/a100/single-window/w1-kv80/
 !/results/a100/single-window/w1-kv80/report.md
 !/results/a100/single-window/w1-kv80/metrics.json
