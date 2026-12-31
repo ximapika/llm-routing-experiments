@@ -1,0 +1,101 @@
+sample,seed,ttft_p90_winners,short_ttft_p90_winners,middle_ttft_p90_winners,long_ttft_p90_winners
+0,7,Length × Cache,Length × Batch,Length × Dynamic,Cache × Batch
+0,17,Cache × Cache,Length × Dynamic,Length × Dynamic,Cache × Cache
+0,27,Cache × Length,Length × Dynamic | Length × Batch,Length × Length,Cache × Length
+0,37,Cache × Dynamic,Length × Batch,Length × Batch,Cache × Dynamic
+0,47,Cache × Dynamic,Length × Dynamic,Length × Dynamic,Cache × Batch
+0,57,Cache × Length,Length × Batch,Length × Fixed,Cache × Length
+0,67,Cache × Length,Length × Batch,Length × Batch,Cache × Length
+0,77,Cache × Cache,Length × Dynamic,Length × Dynamic,Cache × Batch
+0,87,Cache × Length,Length × Dynamic,Length × Batch,Cache × Length
+0,97,Length × Cache,Length × Dynamic,Length × Fixed,Length × Cache
+1,7,Cache × Batch,Length × Batch,Length × Dynamic,Cache × Batch
+1,17,Length × Length,Length × Batch,Length × Batch,Cache × Cache | Cache × Batch
+1,27,Cache × Length,Length × Dynamic | Length × Batch,Length × Length,Cache × Length
+1,37,Length × Length,Length × Dynamic,Length × Dynamic,Length × Length
+1,47,Length × Length,Length × Dynamic,Length × Dynamic,Cache × Cache
+1,57,Length × Dynamic,Length × Dynamic | Length × Batch,Length × Dynamic,Cache × Cache
+1,67,Cache × Batch,Length × Batch,Length × Batch,Cache × Length
+1,77,Length × Length,Length × Dynamic,Length × Fixed,Cache × Cache
+1,87,Cache × Dynamic,Length × Batch,Length × Length,Cache × Dynamic
+1,97,Cache × Length,Length × Batch,Length × Cache | Length × Length,Cache × Length
+2,7,Cache × Length,Length × Batch,Length × Batch,Cache × Batch
+2,17,Cache × Batch,Length × Batch,Length × Batch,Cache × Batch
+2,27,Cache × Dynamic,Length × Dynamic | Length × Batch,Length × Fixed,Cache × Length
+2,37,Length × Dynamic,Length × Batch,Length × Dynamic,Cache × Dynamic
+2,47,Length × Dynamic,Length × Dynamic,Length × Batch,Pure × Dynamic
+2,57,Cache × Length,Length × Batch,Length × Dynamic,Cache × Length
+2,67,Cache × Dynamic,Length × Dynamic,Length × Dynamic,Cache × Dynamic
+2,77,Cache × Length,Length × Dynamic,Length × Length,Cache × Batch
+2,87,Cache × Dynamic,Length × Dynamic,Length × Dynamic,Cache × Batch
+2,97,Cache × Length,Length × Dynamic,Length × Batch,Cache × Cache
+3,7,Cache × Cache,Length × Dynamic,Length × Dynamic,Cache × Cache
+3,17,Length × Length,Length × Dynamic,Length × Dynamic,Length × Length
+3,27,Length × Length,Length × Dynamic,Length × Batch,Cache × Dynamic
+3,37,Length × Dynamic,Length × Dynamic,Length × Dynamic,Cache × Length
+3,47,Cache × Dynamic,Length × Dynamic,Length × Batch,Cache × Dynamic
+3,57,Cache × Cache,Length × Dynamic,Length × Dynamic,Cache × Cache
+3,67,Cache × Cache,Length × Dynamic,Length × Batch,Cache × Cache
+3,77,Cache × Length,Length × Dynamic,Length × Fixed,Cache × Length
+3,87,Length × Length,Length × Dynamic,Length × Fixed,Cache × Batch
+3,97,Length × Dynamic,Length × Batch,Length × Fixed,Cache × Length
+4,7,Length × Length,Length × Dynamic,Length × Fixed | Length × Dynamic | Length × Batch,Balanced × Dynamic
+4,17,Length × Length,Length × Dynamic,Length × Dynamic,Cache × Dynamic
+4,27,Cache × Dynamic,Length × Dynamic,Length × Dynamic,Cache × Dynamic
+4,37,Length × Cache,Length × Dynamic,Length × Length,Cache × Length
+4,47,Cache × Batch,Length × Dynamic,Cache × Isolated,Cache × Dynamic
+4,57,Length × Length,Length × Dynamic,Length × Dynamic,Cache × Dynamic
+4,67,Length × Cache,Length × Dynamic,Length × Length,Cache × Dynamic
+4,77,Length × Cache,Cache × Isolated | Length × Dynamic,Length × Dynamic,Cache × Length
+4,87,Cache × Cache,Length × Dynamic,Length × Dynamic,Cache × Cache
+4,97,Cache × Batch,Length × Dynamic,Length × Fixed,Cache × Batch
+5,7,Cache × Batch,Length × Dynamic,Length × Fixed,Balanced × Length
+5,17,Length × Length,Length × Dynamic,Length × Fixed,Cache × Dynamic
+5,27,Cache × Batch,Length × Dynamic,Length × Dynamic,Cache × Batch
+5,37,Length × Cache,Length × Dynamic,Length × Fixed,Cache × Length
+5,47,Cache × Cache,Pure × Isolated,Length × Dynamic,Cache × Cache
+5,57,Length × Length,Length × Dynamic,Length × Fixed,Pure × Dynamic
+5,67,Length × Dynamic,Length × Dynamic,Length × Cache,Length × Dynamic
+5,77,Length × Dynamic,Length × Dynamic,Length × Length,Cache × Cache
+5,87,Cache × Cache,Length × Dynamic,Length × Fixed,Pure × Length
+5,97,Cache × Length,Length × Dynamic,Length × Fixed,Cache × Batch
+6,7,Length × Length,Cache × Isolated,Length × Fixed,Cache × Dynamic
+6,17,Cache × Dynamic,Length × Dynamic,Length × Fixed,Cache × Dynamic
+6,27,Length × Length,Length × Dynamic,Length × Length,Length × Length
+6,37,Cache × Dynamic,Length × Dynamic,Length × Fixed,Cache × Dynamic
+6,47,Cache × Dynamic,Cache × Isolated,Length × Fixed,Cache × Length
+6,57,Cache × Dynamic,Length × Dynamic,Length × Dynamic,Cache × Dynamic
+6,67,Length × Dynamic,Length × Dynamic,Length × Dynamic,Cache × Cache
+6,77,Length × Cache,Length × Dynamic,Length × Fixed,Cache × Cache
+6,87,Cache × Dynamic,Length × Dynamic,Length × Dynamic,Cache × Dynamic
+6,97,Length × Length,Length × Dynamic,Length × Length,Cache × Length
+7,7,Cache × Batch,Cache × Isolated,Length × Fixed,Cache × Cache
+7,17,Length × Dynamic,Length × Dynamic,Length × Fixed,Cache × Batch
+7,27,Cache × Length,Length × Dynamic,Length × Dynamic,Cache × Length
+7,37,Cache × Length,Length × Dynamic,Length × Batch,Cache × Length
+7,47,Length × Length,Length × Dynamic,Length × Length,Cache × Cache
+7,57,Cache × Cache,Length × Dynamic | Length × Batch,Length × Batch,Cache × Cache
+7,67,Cache × Dynamic,Length × Dynamic,Length × Cache,Cache × Dynamic
+7,77,Cache × Dynamic,Length × Dynamic,Length × Dynamic,Cache × Dynamic
+7,87,Cache × Dynamic,Length × Dynamic | Pure × Isolated,Length × Batch,Cache × Dynamic
+7,97,Length × Length,Length × Dynamic,Length × Dynamic,Cache × Cache
+8,7,Length × Fixed,Cache × Isolated,Length × Fixed,Cache × Dynamic
+8,17,Length × Dynamic,Cache × Isolated,Length × Dynamic,Cache × Cache
+8,27,Length × Cache,Length × Dynamic,Length × Fixed,Cache × Fixed
+8,37,Length × Length,Length × Dynamic,Length × Dynamic,Cache × Dynamic
+8,47,Length × Dynamic,Length × Dynamic,Length × Dynamic,Cache × Cache
+8,57,Cache × Length,Length × Dynamic,Length × Fixed,Cache × Length
+8,67,Length × Cache,Cache × Isolated,Length × Dynamic,Cache × Dynamic
+8,77,Length × Cache,Length × Dynamic,Length × Fixed,Cache × Length
+8,87,Length × Dynamic,Pure × Isolated,Length × Batch,Cache × Dynamic
+8,97,Length × Fixed,Cache × Isolated | Pure × Isolated,Length × Fixed,Cache × Cache
+9,7,Cache × Length,Length × Dynamic,Length × Length,Cache × Length
+9,17,Length × Cache,Length × Dynamic,Length × Fixed,Cache × Length
+9,27,Cache × Dynamic,Length × Dynamic,Length × Dynamic,Cache × Cache
+9,37,Length × Dynamic,Length × Dynamic,Length × Dynamic,Balanced × Dynamic
+9,47,Length × Dynamic,Length × Dynamic,Length × Fixed,Cache × Length
+9,57,Length × Dynamic,Length × Dynamic,Length × Length,Cache × Cache
+9,67,Length × Dynamic,Length × Dynamic,Length × Length,Cache × Batch
+9,77,Cache × Length,Cache × Isolated,Length × Length,Cache × Length
+9,87,Cache × Length,Length × Dynamic,Length × Fixed,Cache × Length
+9,97,Length × Dynamic,Length × Dynamic,Length × Dynamic,Cache × Dynamic

@@ -1,0 +1,11 @@
+sample,seed,ttft_p90_winners,short_ttft_p90_winners,middle_ttft_p90_winners,long_ttft_p90_winners
+0,,Cache × Length,Length × Batch,Length × Dynamic,Cache × Length
+1,,Length × Length,Length × Batch,Length × Dynamic,Cache × Length
+2,,Cache × Dynamic,Length × Dynamic,Length × Dynamic,Cache × Dynamic
+3,,Length × Length,Length × Dynamic,Length × Dynamic,Cache × Length
+4,,Length × Length,Length × Dynamic,Length × Dynamic,Cache × Batch
+5,,Length × Length,Length × Dynamic,Length × Dynamic,Cache × Batch
+6,,Cache × Dynamic,Length × Dynamic,Length × Fixed,Cache × Dynamic
+7,,Cache × Dynamic,Length × Dynamic,Length × Dynamic,Cache × Cache
+8,,Length × Cache,Length × Dynamic,Length × Fixed,Cache × Dynamic
+9,,Length × Dynamic,Length × Dynamic,Length × Dynamic,Cache × Length
