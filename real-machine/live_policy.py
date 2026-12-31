@@ -1,4 +1,4 @@
-"""W1's router driven by live engine events.
+"""Router driven by live engine events, using W1 observations by default.
 
 Run in one coordinator event loop. Times are monotonic milliseconds since the
 start of a run at the coordinator. Deliver tied completions before arrivals,
@@ -97,11 +97,15 @@ class Router(Replay):
                 worker.seq = 0
                 if batching == engine.TPS:
                     worker.minute_offset = start_ms % MINUTE_MS
-        self.observations = Observations(self, warmup_ms)
-        if self.observations.service_index is not None:
-            self.observations.service_index = _ServicePrefixes(
-                len(self.services), cfg.policy.prefix_ttl_ms, service=True)
+        self.observations = self._observations(warmup_ms)
         self.diagnostics = self.observations.diagnostics
+
+    def _observations(self, warmup_ms):
+        obs = Observations(self, warmup_ms)
+        if obs.service_index is not None:
+            obs.service_index = _ServicePrefixes(
+                len(self.services), self.cfg.policy.prefix_ttl_ms, service=True)
+        return obs
 
     def _dispatch(self, job):
         self.decisions[job.req.request_id].update(engine=job.engine, admitted_ms=job.admitted)

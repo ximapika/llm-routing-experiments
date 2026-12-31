@@ -19,7 +19,17 @@ date -u
 hostname
 ref="${A100_REF:-$base/../llm-routing-a100-20261228}"
 work="$base/cache/$role"
-export W1_DATA="${W1_DATA:-$ref/single-window-20261229/kv1}" MODEL="${MODEL:-$base/../main/models/Qwen3-235B-A22B}"
+export MODEL="${MODEL:-$base/../main/models/Qwen3-235B-A22B}"
+if [[ "${LIVE_WORKLOAD:-w1}" = w2 ]]; then
+    unset W1_DATA
+    export W2_DATA="${W2_DATA:-$base/data}"
+    controller=w2_controller.py
+else
+    [[ "${LIVE_WORKLOAD:-w1}" = w1 ]]
+    unset W2_DATA
+    export W1_DATA="${W1_DATA:-$ref/single-window-20261229/kv1}"
+    controller=w1_controller.py
+fi
 export HOME="$work/home" TMPDIR="$work/t" PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
 export TMP="$TMPDIR" TEMP="$TMPDIR" XDG_CACHE_HOME="$work/xdg" PYTHONUNBUFFERED=1
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MAX_JOBS=4
@@ -29,7 +39,7 @@ mkdir -p "$TMPDIR" "$HOME" "$XDG_CACHE_HOME"
 py="$ref/venv/bin/python"
 if [[ "$role" == control ]]; then
     export CUDA_VISIBLE_DEVICES=""
-    "$py" -B "$here/w1_controller.py" "$job" "$@"
+    "$py" -B "$here/$controller" "$job" "$@"
     exit
 fi
 export CUDA_HOME=/usr/local/cuda-12.6 TORCH_CUDA_ARCH_LIST=8.0

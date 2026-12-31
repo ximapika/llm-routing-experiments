@@ -246,8 +246,8 @@ class Engine:
         if not self._scheduler.reset_prefix_cache():
             raise RuntimeError("Failed to invalidate cached GPU blocks")
 
-    def probe(self) -> dict:
-        """Check chunked prefill, APC, mixed batches and decode while idle."""
+    def probe(self, *, prefill_only=False) -> dict:
+        """Check chunked prefill, APC and host retrieval. Only W1 also decodes."""
         self.reset()
         rng = random.Random(2319)
         prompt = rng.choices(range(1000, 130000), k=8208)
@@ -259,11 +259,12 @@ class Engine:
                     raise RuntimeError("No forward progress during V1 startup probe")
                 steps.append(self.step())
 
-        self.add("cold", prompt, 2)
+        expected = 4 if prefill_only else 8
+        self.add("cold", prompt, 1 if prefill_only else 2)
         drain()
-        self.add("repeat", prompt, 3)
+        self.add("repeat", prompt, 1 if prefill_only else 3)
         steps.append(self.step())
-        self.add("shared", partial, 2)
+        self.add("shared", partial, 1 if prefill_only else 2)
         drain()
         # Keep CPU KV, flush GPU pages, then require actual host retrieval.
         self.reset()
@@ -273,11 +274,12 @@ class Engine:
         # V1 caps a complete prefix hit at prompt_length-1, rounded down
         # to a 16-token block, since the final logits must be recomputed.
         if (cached != {"cold": 0, "repeat": 8192, "shared": 1024, "host": 8192}
-                or sum(sum(s["emitted"].values()) for s in steps) != 8
+                or sum(sum(s["emitted"].values()) for s in steps) != expected
+                or (prefill_only and any(s["decode_ids"] for s in steps))
                 or sum(s["external"].get("host", 0) for s in steps) != 8192):
             raise RuntimeError(f"Unexpected engine probe: {steps}")
         self.reset()
-        return dict(steps=steps, cached=cached, output_tokens=8)
+        return dict(steps=steps, cached=cached, output_tokens=expected)
 
     def close(self):
         if self._engine is not None:

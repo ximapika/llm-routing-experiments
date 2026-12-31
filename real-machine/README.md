@@ -1,5 +1,36 @@
 # A100 真机双层调度验证
 
+## W2 · 6 个服务，每个服务 2 个预填引擎
+
+[模拟范围](../results/a100/single-window/w2-15min-512/report.md) · [样本 7，种子 17](../results/a100/single-window/w2-15min-512/sample7-seed17.csv) · [控制器](w2_controller.py) · [策略适配](w2_policy.py) · [指标](w2_report.py)
+
+W2 仅测 PD 分离部署中的 P 池。每个 TP8 引擎使用 512 GiB 主机 KV，vLLM 生成首个 token 即结束。控制器统计实际 decode 步数，预期为零。计时覆盖实际组批、缓存恢复和首 token 采样，未运行 D 池、跨池 KV 传输或反压。模拟计至预填完成，未单独建模主机传输与抢占重算。
+
+采用既有 1/41 长前缀分组样本的前 15 分钟。2,574 条请求中前 120 秒预热 359 条，按计划到达选择后 780 秒的 2,215 条计分并跟踪到排空。短（≤2,048）、中、长（≥32,768 token）分别为 619、677、919 条。分档阈值与 Length 策略的选址阈值不同。W2 的 Length 仅服务 0 偏好短请求，另 5 个偏好长请求。路由前缀探测以完整的 256 token 块为依据，vLLM 的 GPU 缓存命中按 16 token 页记录。
+
+本轮选取已归档的样本 7、种子 17，与同一轮的模拟逐项配对。每组只计一次完整实测，不能从本轮推断跨样本、跨种子的波动。首批依次覆盖 Length × Dynamic、Cache × Dynamic、Weighted × Dynamic、Length × Fixed、Cache × Batch 和 BinPack × Isolated，便于比较同一请求层策略以及不同长度的延迟极值。
+
+### 运行与检查
+
+使用独立工作目录，避免与 W1 共用结果和启动标记。将源码放在 `src15/`，保留上面的配对 CSV 和代码的相对路径。使用相同的 GPU 运行环境、LMCache 插件和依赖，匿名输入放在 `data/w2.json` 和 `data/w2.npz`。[加载器](w2_input.py)核对上游包摘要、抽签顺序和真实请求长度，按完整前缀路径生成输入，每组使用独立缓存命名空间。原始输入和服务器信息保留在私有环境中。
+
+在该工作目录下用全新的任务目录启动一次控制器和 12 个 worker。下列命令中的 `RUN` 是任务目录名，`MASTER` 是控制器内网地址，`INDEX` 是各节点唯一编号 0–11。相邻两台构成一个服务。控制器和各 worker 分别运行在对应节点上。
+
+```bash
+mkdir -m 700 -p "jobs/$RUN" results15
+bash src15/real-machine/w2_node.sh "$RUN" control --host "$MASTER"
+bash src15/real-machine/w2_node.sh "$RUN" "$INDEX"
+```
+
+控制器在所有节点完成启动探针后才发流。每组开始前核对 12 个引擎重置回执，检测在途请求、GPU 缓存残留及首请求命中。DRAM 旧块按 LRU 淘汰，未逐组物理擦除。若发生整组实例重建，保留中断记录，已完成策略跳过。以下命令支持附加 `--watch-job "jobs/$RUN"` 持续更新。
+
+```bash
+python3 -B src15/real-machine/w2_cache_audit.py data results15
+python3 -B src15/real-machine/w2_report.py results15
+```
+
+## W1 · 3 个服务，每个服务 4 个共置引擎
+
 [W1 真机结果](../results/a100/single-window/w1-real-machine/README.md) · [实测与模拟逐组对照](../results/a100/single-window/w1-real-machine/report.md) · [缓存审计](../results/a100/single-window/w1-real-machine/cache_audit.csv)
 
 正式 W1 入口为 [w1_controller.py](w1_controller.py) 和 [w1_node.sh](w1_node.sh)。一次启动 12 个持久 TP8 引擎，按 [配对模拟表](../results/a100/single-window/w1-real-machine/seed7_all56.csv) 选择样本 5、调度种子 7 的 56 组可比策略。顺序见 `w1_controller.order()`。每组只计一次完整实测。控制器使用 E3 的 3 × 4 拓扑、32 槽和 322,816 token 准入阈值，物理容量由 vLLM 启动后报告。每台独立使用 8 × 64 GiB 主机 KV，控制器的 GPU 加主机缓存预算为 1,750,656 tokens，GPU 页长 16，LMCache 只保留完整的 256-token 块。GPU 和主机缓存可能有重叠。

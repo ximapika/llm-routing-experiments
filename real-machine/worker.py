@@ -11,7 +11,7 @@ from time import monotonic, sleep
 from protocol import receive, save, send, tune
 
 
-def serve(engine, conn, bank=None):
+def serve(engine, conn, bank=None, *, prefill_only=False):
     """Send additions and completed iterations in order without per-token ACK waits."""
     run = None
     seq = 0
@@ -41,6 +41,8 @@ def serve(engine, conn, bank=None):
                 continue
             if run is None or msg["run"] != run or kind != "add":
                 raise ValueError("unknown or stale request")
+            if prefill_only and msg["output"] != 1:
+                raise ValueError("W2 requires exactly one output token per request")
             prompt = bank.prompt(msg["id"], epoch) if bank is not None else msg["prompt"]
             if isinstance(getattr(bank,"package",None), str) and prompt[0] != 132000 + 2*epoch:
                 raise RuntimeError("Incorrect single-window KV namespace")
@@ -74,7 +76,13 @@ def main():
     args = ap.parse_args()
     job, rank = args.job.resolve(), args.rank
     bank = None
-    if os.environ.get("W1_DATA"):
+    prefill_only = bool(os.environ.get("W2_DATA"))
+    if prefill_only:
+        if os.environ.get("W1_DATA"):
+            raise ValueError("Specify only one of W1_DATA and W2_DATA")
+        from w2_input import TokenBank
+        bank = TokenBank(os.environ["W2_DATA"])
+    elif os.environ.get("W1_DATA"):
         from w1_input import TokenBank
         bank = TokenBank(os.environ["W1_DATA"])
     from vllm_steps import Engine
@@ -83,13 +91,13 @@ def main():
         if bank is not None:
             engine.info["package"] = bank.package
         print("TP ready", rank, engine.info, flush=True)
-        audit = engine.probe()
+        audit = engine.probe(prefill_only=prefill_only)
         save(job / f"probe-{rank}.json", dict(info=engine.info, probe=audit))
         print("probe passed", rank, flush=True)
         with connect(job) as channel:
             send(channel, "online", rank=rank, info=engine.info)
             try:
-                serve(engine, channel, bank)
+                serve(engine, channel, bank, prefill_only=prefill_only)
             except Exception as exc:
                 send(channel, "error", error=repr(exc))
                 raise

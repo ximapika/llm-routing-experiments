@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter, deque
 import csv
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 import gc
 import ipaddress
 import json
@@ -24,6 +24,7 @@ from protocol import receive, save, send, tune
 from simulate import _job
 from simulator.constants import HBM_PAGES, KV_BYTES, PAGE
 from simulator.policies import engine, service
+import w1_input
 from w1_input import (COHORT, MASK_SHA256, OFFSET_MS, PACKAGE_SHA256, SAMPLE, WARMUP_MS, WINDOW_MS,
                       load_window, package_info)
 
@@ -33,6 +34,18 @@ REFERENCE = ROOT.parent / "outputs/a100-w1-kv80-15min-20261229-samples/seed7_all
 FIRST = ("Cache-Cache", "Weighted-Fixed", "Balanced-Cache", "Pure-Cache", "User-Cache",
          "Weighted-Cache", "Cache-Fixed", "Length-Cache", "Cache-Dynamic", "Cache-Sticky",
          "Length-Dynamic", "Cache-Batch", "Cache-Isolated")
+
+
+@dataclass(frozen=True)
+class Replay:
+    """The controller shares transport and drain logic across W1 and W2."""
+    workload: str
+    inputs: object
+    router: type
+    seed: int
+
+
+W1 = Replay("w1", w1_input, Router, SEED)
 
 
 def order():
@@ -49,12 +62,13 @@ def write_line(stream, value):
     stream.write(json.dumps(value, allow_nan=False, separators=(",",":"))+"\n")
 
 
-def trial(folder, window, epoch, cfg, rows, channels, package=PACKAGE_SHA256):
+def trial(folder, window, epoch, cfg, rows, channels, package=PACKAGE_SHA256, *, replay=W1):
     label = folder.name
     run = f"{label}/w{window}"
     first, second = label.split("-")
     traffic, batching = policy(first,service.LABELS), policy(second,engine.LABELS)
-    router = Router(cfg,traffic,batching,SEED,warmup_ms=WARMUP_MS)
+    inputs = replay.inputs
+    router = replay.router(cfg, traffic, batching, replay.seed, warmup_ms=inputs.WARMUP_MS)
     pending = deque(rows)
     where = {conn:lane for lane,conn in channels.items()}
     sent = {lane:{} for lane in channels}
@@ -106,6 +120,8 @@ def trial(folder, window, epoch, cfg, rows, channels, package=PACKAGE_SHA256):
                     last[lane] = t
                 elif r["kind"] == "step":
                     stats["steps"] += 1
+                    if replay.workload == "w2":
+                        stats["decode_steps"] += bool(r["decode_ids"])
                     stats["multi_prefill"] += len(r["prefill_ids"]) > 1
                     stats["empty_steps"] += not r["scheduled"]
                     stats["outputs"] += len(r["emitted"])
@@ -158,19 +174,21 @@ def trial(folder, window, epoch, cfg, rows, channels, package=PACKAGE_SHA256):
                 progress = t+10000
         router.assert_drained()
         if pending or any(sent.values()) or stats["outputs"] != sum(r.output_tokens for r in rows):
-            raise RuntimeError("W1 incomplete dispatch or output count")
+            raise RuntimeError("Incomplete dispatch or output count")
     jobs = [dict(_job(j),planned_ms=j.req.arrival_ms,preemptions=preemptions[k],
                  external=external[k],recomputed=recomputed[k]) for k,j in router.jobs.items()]
-    result = dict(traffic=traffic,batching=batching,seed=SEED,window=window,epoch=epoch,
-                  config=asdict(cfg),warmup_ms=WARMUP_MS,offset_ms=OFFSET_MS,host_gib=HOST_GIB,
-                  end_ms=WINDOW_MS,package=package,sample=SAMPLE,mask=MASK_SHA256,resets=resets,
+    result = dict(traffic=traffic,batching=batching,seed=replay.seed,window=window,epoch=epoch,
+                  config=asdict(cfg),warmup_ms=inputs.WARMUP_MS,offset_ms=inputs.OFFSET_MS,host_gib=HOST_GIB,
+                  end_ms=inputs.WINDOW_MS,package=package,sample=inputs.SAMPLE,mask=inputs.MASK_SHA256,resets=resets,
                   stats=dict(stats),peak=peak,jobs=jobs,diagnostics=router.diagnostics)
+    if replay.workload == "w2":
+        result["workload"] = replay.workload
     save(folder/f"w{window}.decisions.json",router.decisions)
     save(folder/f"w{window}.json",result)
     print("completed",run,round(now()/1000,2),flush=True)
 
 
-def serve(job,host,windows,cfg,package):
+def serve(job,host,windows,cfg,package, *, replay=W1, labels=None):
     channels, info = {}, {}
     key = os.urandom(32)
     with (job/"cluster.key").open("xb") as stream:
@@ -186,7 +204,7 @@ def serve(job,host,windows,cfg,package):
                 if hello["kind"] != "online" or rank not in range(12) or rank in info:
                     conn.close()
                     raise RuntimeError("Unexpected rank")
-                channels[divmod(rank,4)] = conn
+                channels[divmod(rank,cfg.engines_per_service)] = conn
                 info[rank] = hello["info"]
                 print("online",rank,info[rank]["gpu_kv_tokens"],flush=True)
         save(job/"engines.json",info)
@@ -204,7 +222,7 @@ def serve(job,host,windows,cfg,package):
         channels = dict(sorted(channels.items()))
         root = job.parent.parent/"results15"
         root.mkdir(exist_ok=True)
-        for i,label in enumerate(order()):
+        for i,label in enumerate(order() if labels is None else labels):
             for window,rows in enumerate(windows):
                 folder = root/label
                 if (folder/f"w{window}.json").exists():
@@ -217,7 +235,7 @@ def serve(job,host,windows,cfg,package):
                     print("skipping previously started window",label,window,flush=True)
                     continue
                 gc.collect()
-                trial(folder,window,len(windows)*i+window,cfg,rows,channels,package)
+                trial(folder,window,len(windows)*i+window,cfg,rows,channels,package,replay=replay)
         save(job/"finished.json",dict(end=time()))
     finally:
         (job/"stop").touch()
