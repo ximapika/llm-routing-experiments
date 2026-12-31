@@ -7,6 +7,10 @@
 - D0/D1/D2 的初选区间分别约为 1～65,536、19,248～84,784、49,802～115,338。更长输入归入末桶。重叠区同时参考长度亲和度、请求负载与逻辑 token 水位。E/F 也控制跨队列取任务的范围。此处仍允许 D0 从三个队列取任务，D1 从 Q1 和 Q2 取，D2 只能取 Q2。
 - 32K、0% 是扫描后选取的窄窗口配置，适合观察负载不均衡。该点没有经过独立窗口验证。默认配置的完整矩阵已另行归档。本目录的 `length_baseline.csv` 保留了默认 Length 列，可直接复核参数对照。模拟为 A100 TP8，使用原生 Frontier 逐步计时。实测的 Decode 整步存在误差，未能验证该 W3 窗口在真机集群上的端到端排名。
 
+## 论文版 8 × 9 延迟矩阵
+
+执行 `python3 -B plot_sigcomm.py` 从原始 6,400 条回放和额外 800 条 DenseBalanced 回放生成独立的 `latency-sigcomm.pdf`、`latency-sigcomm.png` 和 `latency-sigcomm.csv`。详见[策略说明和图注](SIGCOMM.md)。以下命令针对原 8 × 8 版本。
+
 ## 结果复核
 
 在当前结果目录执行以下命令。汇总只依赖 Python 标准库，图表使用 Matplotlib 和 NumPy，优先 Times New Roman。压缩回放文件可由分析脚本直接打开。

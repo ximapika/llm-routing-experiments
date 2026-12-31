@@ -4,7 +4,11 @@
 
 [延迟矩阵](latency.png) · [TTFT P90](ttft-p90.png) · [TPOT P99](tpot-p99.png) · [尾延迟散点图](pareto.png) · [等待](wait.png) · [复用率](reuse.png) · [排名](rank.csv) · [汇总](summary.csv) · [数值矩阵](matrices.csv) · [配对](paired.csv) · [复核方法](REPRODUCE.md)
 
-## 主要结果
+**论文版 8 × 9 延迟矩阵**　[矢量 PDF](latency-sigcomm.pdf) · [600 dpi PNG](latency-sigcomm.png) · [LaTeX 图注](latency-sigcomm.tex) · [72 组数据](latency-sigcomm.csv) · [方法与对照](SIGCOMM.md)
+
+论文版增加 DenseBalanced 作为第九种 Decode 策略。固定 Cache 做 Prefill，TTFT P90 保持 1.793 秒，TPOT P99 从 Dynamic 的 56.71 降至 45.30 ms/token，降幅为 20.12%。在所有未超限组合中，Dynamic 或 Fixed 做 Prefill、DenseBalanced 做 Decode 的 TPOT P99 最低，为 44.87 ms/token。下文的 8 × 8 表格和排名仍使用原版策略集。
+
+## 原版 8 × 8 主要结果
 
 **22/64 个组合的 100 次回放全部未超出 GPU KV 水位。** 其中，TTFT P90 最低的是 Cache × Fixed、Cache × Dynamic、Cache × Cache（1.793 秒），TPOT P99 最低的是 PD × Fixed、PD × Dynamic（56.57 ms/token）。
 

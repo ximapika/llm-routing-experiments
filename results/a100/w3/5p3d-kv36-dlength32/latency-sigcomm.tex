@@ -1,0 +1,21 @@
+% Put this file and latency-sigcomm.pdf next to the main LaTeX source.
+% Insert with \input{latency-sigcomm} in the body of an acmart manuscript.
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{latency-sigcomm.pdf}
+  \caption{W3 latency for eight prefill policies and nine decode policies on
+  five prefill and three decode engines (simulated A100, TP8).
+  Each cell averages a per-replay percentile over ten 36\% prefix-preserving
+  samples of one trace window and ten routing seeds per sample.
+  All replays are included. Outlined cells mark the lowest mean in each
+  panel among pairs that never exceed the GPU KV limit.
+  Decode Length uses a 32K-token setting with zero window extension.}
+  \Description{Two heatmaps show time to first token and time per output
+  token. Cache prefill with DenseBalanced decode ties for the lowest
+  P90 time to first token at 1.793 seconds. Its P99 time per output
+  token is 45.30 milliseconds, compared with 56.71 for Dynamic decode.
+  Dynamic and Fixed prefill with DenseBalanced decode achieve the lowest
+  feasible P99 time per output token at 44.87 milliseconds.
+  A dagger marks a GPU KV capacity violation in at least one replay.}
+  \label{fig:w3-latency}
+\end{figure*}

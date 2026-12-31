@@ -1,6 +1,6 @@
 # A100 路由实验
 
-**[W3 选用结果 · 5P + 3D，36% 抽样，Decode Length 32K、0% 扩展](w3/5p3d-kv36-dlength32/report.md)**　沿用 Qwen-Plus B 的原始时间轴和 10 份保留共享前缀的样本，每份 10 个调度种子。8 × 8 矩阵共 6,400 次模拟。仅 Decode Length 列使用参数扫描中选定的 32,768 token、E = F = 0% 设置。Prefill Length 保持默认。DualPath 和新增的传输感知策略另作探索对照。
+**[W3 选用结果 · 5P + 3D，36% 抽样，Decode Length 32K、0% 扩展](w3/5p3d-kv36-dlength32/report.md)**　沿用 Qwen-Plus B 的原始时间轴和 10 份保留共享前缀的样本，每份 10 个调度种子。原 8 × 8 矩阵共 6,400 次模拟。仅 Decode Length 列使用参数扫描中选定的 32,768 token、E = F = 0% 设置。Prefill Length 保持默认。[论文版 8 × 9 矩阵](w3/5p3d-kv36-dlength32/latency-sigcomm.pdf)增加 800 次 DenseBalanced 回放。[高清 PNG](w3/5p3d-kv36-dlength32/latency-sigcomm.png) · [数值表和方法](w3/5p3d-kv36-dlength32/SIGCOMM.md)
 
 [双指标矩阵](w3/5p3d-kv36-dlength32/latency.png) · [散点图](w3/5p3d-kv36-dlength32/pareto.png) · [汇总](w3/5p3d-kv36-dlength32/summary.csv) · [Length 参数对照](w3/5p3d-kv36-dlength32/comparison.png) · [复核方法](w3/5p3d-kv36-dlength32/REPRODUCE.md)
 
